@@ -114,7 +114,7 @@ canonical plan 保存多次响应的并集，不把单次清单变短视为整�
 | ---: | -------------------------- | ----------------------------------- | ---------------------------------------------------------------------- |
 |    1 | 智谱 GLM 资源包            | 限量 Token 资源包                   | `https://bigmodel.cn/activity`                                         |
 |    2 | 智谱 GLM Coding Plan       | Lite / Pro / Max 月、季、年付       | `https://www.bigmodel.cn/claude-code`                                  |
-|    3 | Kimi                       | Andante 等会员套餐                  | `https://www.kimi.ai/zh-hans/help/membership/membership-pricing`       |
+|    3 | Kimi                       | Plus、Pro、Max、Ultra 月付          | `https://www.kimi.ai/zh-hans/help/membership/membership-pricing`       |
 |    4 | 阶跃星辰                   | 周卡与四档月卡                      | `https://chat.stepfun.com/subscription`                                |
 |    5 | MiniMax                    | 全球 Token Plan（USD）              | `https://platform.minimax.io/docs/guides/pricing-token-plan.md`        |
 |    6 | 通义千问                   | 个人 Token Plan                     | `https://help.aliyun.com/zh/model-studio/token-plan-personal-overview` |
@@ -157,7 +157,7 @@ cached-input/input/output 三类价格信号；价格数量达到门槛但缺少
 |    6 | 文心 / 百度千帆      | 各模型、服务、子项与在线推理价                | `https://cloud.baidu.com/doc/qianfan-docs/s/Jm8r1826a`            |
 |    7 | 智谱 / BigModel      | 公开 JavaScript 中全部 GLM 模型价格组         | `https://bigmodel.cn/pricing`                                     |
 |    8 | MiniMax              | 全球语言、语音、视频、音乐等按量价目表（USD） | `https://platform.minimax.io/docs/guides/pricing-paygo.md`        |
-|    9 | 阶跃星辰             | Step Plan 主套餐和加购项                      | `https://platform.stepfun.com/docs/zh/step-plan/overview`         |
+|    9 | 阶跃星辰             | Step Plan 主套餐和加购项                      | `https://platform.stepfun.com/docs/zh/step-plan/pricing`          |
 |   10 | 讯飞星火             | 全部模型积分消耗，按标准成员公开比例折算      | `https://www.xfyun.cn/doc/spark/TokenPlan.html`                   |
 |   11 | Xiaomi MiMo          | 人民币区的文本、语音及联网服务表              | `https://mimo.mi.com/docs/zh-CN/price/pay-as-you-go`              |
 |   12 | 百川智能             | 主模型、向量、文件存储与助手等公开计费项      | `https://platform.baichuan-ai.com/prices`                         |
@@ -347,3 +347,10 @@ npx tsx scripts/collect-prices.ts --source=<adapter-id> --accept-plan-count-chan
 校验配置的来源。生产限流只读取由 Nginx 覆盖的 `X-Real-IP`；Nginx 依赖 Cloudflare-only
 防火墙边界，以 `CF-Connecting-IP` 替换上游的 `X-Real-IP` 和 `X-Forwarded-For`，不信任
 请求原有的 forwarding header。
+
+## 2026-12-11 来源变更
+
+- models.dev 的 schema 2 在省略更新时间时使用发布日期。能力取自 capabilities，MIME 类型合并为模态。只把成对的文本 Token 单价写入排行榜，保留其他计费明细。社区目录新增服务商不等于已核验其官网价格。
+- Kimi 国际站以 USD 标记月付，Plus、Pro、Max、Ultra 分别为 19、39、99、199 美元。新名称使用独立标识，历史套餐不按金额推断对应关系。
+- Gemini 从 [AI Studio 官方 Markdown](https://aistudio.google.com/docs/pricing.md) 读取 Gemini 4 Carbon、Neon、Hydrogen、Argon、3.8 和 3.6 Flash、3.5 和 3.1 Flash-Lite。每款要求 Standard、Batch、Flex、Priority 四组完整的美元每百万 Token 输入、输出、缓存价。只有 Standard 参与排行。按观察日期选择 2027 年 1 月 1 日起生效的价格，排除按小时计费的缓存存储。
+- Step Plan 由概述页迁到官方计费页。Mini 停止新购，保留历史记录。按月、季、年采集 Plus、Pro、Max，两个加油包按一次性付款记录，合计 11 条。

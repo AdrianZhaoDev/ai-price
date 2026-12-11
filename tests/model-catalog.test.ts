@@ -442,3 +442,67 @@ describe("models.dev catalog normalization", () => {
     ).toMatchObject({ name: "Local Lab", origin: "local_overlay" });
   });
 });
+
+it("reads v2 text token prices and capabilities without converting media charges", () => {
+  const files = new Map([
+    [
+      "models/lab/atlas.toml",
+      "schema = 2\n" +
+        baseModel
+          .replace(/last_updated.*\n/, "")
+          .replace(
+            "reasoning = true",
+            "[capabilities]\nreasoning = { supported = true }",
+          )
+          .replace(
+            'input = ["text"]',
+            'input = ["text","image/png","image/jpeg"]',
+          ),
+    ],
+    ["providers/cloud/provider.toml", 'name = "Cloud"'],
+    [
+      "providers/cloud/models/atlas.toml",
+      'schema = 2\nbase_model = "lab/atlas"\n[cost.text]\ninput = {price=1.5}\noutput = {price=6}',
+    ],
+  ]);
+  const read = () =>
+    normalizeCatalogFiles(
+      files,
+      "a".repeat(40),
+      "2026-12-11T00:00:00Z",
+    ).models.find((m) => m.summary.id === "lab/atlas")!;
+  expect(read().summary).toMatchObject({
+    updatedDate: "2026-01-01",
+    minInputPrice: 1.5,
+    minOutputPrice: 6,
+  });
+  expect(read().providers[0]).toMatchObject({
+    inputModalities: ["text", "image"],
+    capabilities: { reasoning: true, attachment: true },
+  });
+  const key = "providers/cloud/models/atlas.toml";
+  const original = files.get(key)!;
+  files.set(key, original.replace("price=6", 'price=6,unit="character"'));
+  expect(read().providers[0].outputPrice).toBeUndefined();
+  files.set(key, original.replace("price=6", "price=-1"));
+  expect(read).toThrow();
+  const baseKey = "models/lab/atlas.toml";
+  files.set(
+    baseKey,
+    files.get(baseKey)! +
+      "\n[cost.text]\ninput = {price=1}\noutput = {price=2}",
+  );
+  files.set(
+    key,
+    'schema = 2\nbase_model = "lab/atlas"\nbase_model_omit = ["cost.text", "capabilities.reasoning"]',
+  );
+  const omitted = read().providers[0];
+  expect(omitted.inputPrice).toBeUndefined();
+  expect(omitted.outputPrice).toBeUndefined();
+  expect(omitted.capabilities.reasoning).toBeUndefined();
+  files.set(
+    key,
+    'schema = 2\nbase_model = "lab/atlas"\n[cost.text]\noutput = {price=5}',
+  );
+  expect(read().providers[0]).toMatchObject({ inputPrice: 1, outputPrice: 5 });
+});

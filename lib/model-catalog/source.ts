@@ -317,12 +317,88 @@ export async function fetchModelsDevCatalog(
   return normalizeCatalogFiles(files, commit.sha, new Date().toISOString());
 }
 
+const textRate = z.object({
+  price: z.number().nonnegative(),
+  unit: z.string().optional(),
+});
+const v2Fields = z.object({
+  release_date: dateSchema.optional(),
+  capabilities: z
+    .object({
+      tools: z.object({ supported: z.boolean().optional() }).optional(),
+      reasoning: z.object({ supported: z.boolean().optional() }).optional(),
+      temperature: z.boolean().optional(),
+      structured_output: z.boolean().optional(),
+    })
+    .optional(),
+  modalities: z
+    .object({
+      input: z.array(z.string()).optional(),
+      output: z.array(z.string()).optional(),
+    })
+    .optional(),
+  cost: z
+    .object({
+      text: z
+        .object({ input: textRate.optional(), output: textRate.optional() })
+        .optional(),
+    })
+    .optional(),
+});
+
+function translateModel(data: Record<string, unknown>) {
+  if (data.schema !== 2) return data;
+  const { capabilities: flags, modalities, cost } = v2Fields.parse(data);
+  if (data.last_updated === undefined && data.release_date !== undefined)
+    data.last_updated = data.release_date;
+  const normalize = (values: string[]) => [
+    ...new Set(
+      values.map((value) =>
+        value === "application/pdf"
+          ? "pdf"
+          : ["decision", "embedding", "reranking"].includes(value)
+            ? "text"
+            : value.split("/")[0]!,
+      ),
+    ),
+  ];
+  if (modalities?.input) {
+    data.attachment = modalities.input.some((value) => value !== "text");
+    modalities.input = normalize(modalities.input);
+  }
+  if (modalities?.output) modalities.output = normalize(modalities.output);
+  if (modalities) data.modalities = modalities;
+  for (const [key, value] of Object.entries({
+    reasoning: flags?.reasoning?.supported,
+    tool_call: flags?.tools?.supported,
+    temperature: flags?.temperature,
+    structured_output: flags?.structured_output,
+  }))
+    if (value !== undefined) data[key] = value;
+  const { input, output } = cost?.text ?? {};
+  if (
+    cost &&
+    input &&
+    output &&
+    (input.unit ?? "token") === "token" &&
+    (output.unit ?? "token") === "token"
+  ) {
+    data.cost = {
+      ...(data.cost as object),
+      input: input.price,
+      output: output.price,
+    };
+  }
+  return data;
+}
+
 export function normalizeCatalogFiles(
   files: Map<string, string>,
   version: string,
   fetchedAt: string,
   overlayInput: unknown = overlayData,
 ): NormalizedCatalog {
+  const authoredBases = new Map<string, Record<string, unknown>>();
   const canonical = new Map<
     string,
     { data: ModelRecord; origin: ModelCatalogOrigin }
@@ -346,8 +422,10 @@ export function normalizeCatalogFiles(
   for (const [path, raw] of files) {
     if (path.startsWith("models/") && path.endsWith(".toml")) {
       const id = tomlId(path, "models/");
+      const authored = parseToml(raw);
+      if (authored.schema === 2) authoredBases.set(id, authored);
       canonical.set(id, {
-        data: modelShape.parse(parseToml(raw)),
+        data: modelShape.parse(translateModel({ ...authored })),
         origin: "models.dev",
       });
     } else if (/^labs\/[^/]+\/(?:lab|provider)\.toml$/.test(path)) {
@@ -399,6 +477,7 @@ export function normalizeCatalogFiles(
   }
   for (const item of overlay.models) {
     if (canonical.has(item.id)) requireOverride(item, `model:${item.id}`);
+    authoredBases.delete(item.id);
     canonical.set(item.id, { data: item.data, origin: "local_overlay" });
   }
   for (const item of overlay.offerings) {
@@ -461,10 +540,9 @@ export function normalizeCatalogFiles(
       );
       continue;
     }
-    const base = structuredClone(canonical.get(canonicalId)!.data) as Record<
-      string,
-      unknown
-    >;
+    const base = structuredClone(
+      authoredBases.get(canonicalId) ?? canonical.get(canonicalId)!.data,
+    ) as Record<string, unknown>;
     const {
       base_model: _baseModel,
       base_model_omit: omit = [],
@@ -473,7 +551,7 @@ export function normalizeCatalogFiles(
     void _baseModel;
     omitPaths(base, omit);
     const merged = deepMerge(base, overrides as Record<string, unknown>);
-    const model = modelShape.parse(merged);
+    const model = modelShape.parse(translateModel(merged));
     const offering: ModelProviderOffering = {
       providerId: entry.providerId,
       providerName: provider.data.name,
