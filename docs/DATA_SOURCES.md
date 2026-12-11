@@ -92,6 +92,10 @@ URL/file 互斥。可先执行 `npm run collect:public -- --domain=all --dry-run
 
 Apple 公开页面通常只显示本地化项目名称和价格，不保证暴露 StoreKit `productId`。内部套餐映射以人工维护的 canonical plan 为准，无法确认时保持独立。
 
+App Store 的 Credits 加购包不参与订阅比价。采集时先检查 IAP 行的两侧文本，再识别
+价格；带币种符号的点数包名称不能当作价格。公开报价和价格历史也过滤旧数据中任一侧
+仍含 Credits 的 App Store 记录，保留底层观测供复核，不补猜原价。
+
 App Store 的公开 IAP 清单可能在月付、年付或不同容量套餐集合之间切换。采集器按
 canonical plan 保存多次响应的并集，不把单次清单变短视为整个来源失效；同一套餐的新
 价格仍按正常变更处理。

@@ -126,14 +126,23 @@ export async function loadProviderCatalog(
     for (const row of observations) {
       const provider = catalog.find((item) => item.id === row.products.slug);
       if (!provider) continue;
+      const observation = row.price_observations;
+      const source = row.sources;
+      // Ignore legacy credit packs without falling back to older rows.
+      if (
+        source.type === "app_store" &&
+        /\bcredits?\b/i.test(
+          `${observation.rawPlanName} ${observation.displayPrice}`,
+        )
+      ) {
+        continue;
+      }
       if (!hydratedProviderIds.has(provider.id)) {
         provider.offers = [];
         hydratedProviderIds.add(provider.id);
       }
-      const observation = row.price_observations;
       const plan = row.plans;
       const metadata = plan.metadata ?? {};
-      const source = row.sources;
       const latestChange = changeByCurrentObservation.get(observation.id);
       const previousObservation = latestChange?.previousObservationId
         ? previousById.get(latestChange.previousObservationId)

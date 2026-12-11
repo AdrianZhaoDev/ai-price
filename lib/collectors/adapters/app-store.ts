@@ -13,6 +13,8 @@ import type {
   SourceHealth,
 } from "@/lib/collectors/types";
 
+const APP_STORE_PARSER_VERSION = "app-store-v4";
+
 export type AppStorefront = {
   code: string;
   countryName: string;
@@ -143,12 +145,23 @@ function extractPurchasePairs(
         .map((___, span) => $(span).text().replace(/\s+/g, " ").trim())
         .get()
         .filter(Boolean);
-      const displayPrice = values.find((value) =>
-        looksLikeLocalizedPrice(value, currency),
-      );
-      const planName = values.find((value) => value !== displayPrice);
+      // A credit pack can contain a currency symbol in its name, e.g.
+      // "250 Credits, $10". Reject it before deciding which side is price.
+      if (
+        values.length !== 2 ||
+        values.some((value) => /\bcredits?\b/i.test(value))
+      ) {
+        return;
+      }
+      const [first, second] = values;
+      const firstIsPrice = looksLikeLocalizedPrice(first, currency);
+      const secondIsPrice = looksLikeLocalizedPrice(second, currency);
+      if (firstIsPrice === secondIsPrice) return;
 
-      if (planName && displayPrice) pairs.push({ planName, displayPrice });
+      pairs.push({
+        planName: firstIsPrice ? second : first,
+        displayPrice: firstIsPrice ? first : second,
+      });
     });
   });
 
@@ -184,7 +197,7 @@ export function parseAppStoreHtml(input: {
         taxIncluded: null,
         sourceUrl: input.sourceUrl,
         observedAt: input.observedAt,
-        parserVersion: input.parserVersion ?? "app-store-v3",
+        parserVersion: input.parserVersion ?? APP_STORE_PARSER_VERSION,
       },
     ];
   }
@@ -195,11 +208,7 @@ export function parseAppStoreHtml(input: {
     input.html,
     input.storefront.currency,
   )
-    .filter(
-      (pair) =>
-        !/credits?/i.test(pair.planName) &&
-        !/^\d+\s*(?:gb|tb)\b/i.test(pair.planName),
-    )
+    .filter((pair) => !/^\d+\s*(?:gb|tb)\b/i.test(pair.planName))
     .map((pair) => ({
       ...pair,
       amountMinor: parseLocalizedPrice(
@@ -267,7 +276,7 @@ export function parseAppStoreHtml(input: {
         taxIncluded: null,
         sourceUrl: input.sourceUrl,
         observedAt: input.observedAt,
-        parserVersion: input.parserVersion ?? "app-store-v3",
+        parserVersion: input.parserVersion ?? APP_STORE_PARSER_VERSION,
       });
     } catch {
       // App Store can include non-price metadata in text pairs. Ignore it.
@@ -332,7 +341,7 @@ export function appStoreHealthCheck(offers: NormalizedOffer[]): SourceHealth {
 }
 
 export class AppStoreAdapter implements PriceSourceAdapter {
-  readonly parserVersion = "app-store-v3";
+  readonly parserVersion = APP_STORE_PARSER_VERSION;
   readonly id: string;
   readonly sourceUrl: string;
 

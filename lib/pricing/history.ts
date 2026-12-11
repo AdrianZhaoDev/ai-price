@@ -85,6 +85,12 @@ export const loadSubscriptionHistory = unstable_cache(
           sql`${previous.storefront} is not distinct from ${current.storefront}`,
           sql`${previous.amountMinor} >= 0 and ${current.amountMinor} >= 0`,
           ne(previous.amountMinor, current.amountMinor),
+          // Credit packs were sometimes stored with name and price swapped.
+          sql`not (
+            ${sources.type} = 'app_store'
+            and concat_ws(' ', ${previous.rawPlanName}, ${previous.displayPrice},
+              ${current.rawPlanName}, ${current.displayPrice}) ~* '[[:<:]]credits?[[:>:]]'
+          )`,
           // The collector uses the same 6x threshold to infer annual prices
           // when both prices occur in one response. Across responses the period
           // can remain ambiguous, even after two matching price observations.
@@ -110,6 +116,6 @@ export const loadSubscriptionHistory = unstable_cache(
       })),
     };
   },
-  ["subscription-price-history-v3"],
+  ["subscription-price-history-v4"],
   { tags: [PRICING_PAGE_CACHE_TAG], revalidate: 900 },
 );

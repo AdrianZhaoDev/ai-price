@@ -217,6 +217,7 @@ describe.skipIf(!connection)(
             evidence?: Evidence;
             nonAppStore?: boolean;
             billingPeriod?: string;
+            displayPrice?: string;
           }[] = [
             {
               before: 1000,
@@ -237,6 +238,20 @@ describe.skipIf(!connection)(
             { before: 0, after: 10000, evidence: "same-source", keep: true },
             { before: 10000, after: 0, evidence: "same-source", keep: true },
             { before: 1000, after: 10000, keep: true },
+            { before: 1000, after: 2000, name: "250 Credits", keep: false },
+            {
+              before: 1000,
+              after: 2000,
+              displayPrice: "250 Credits, $10",
+              keep: false,
+            },
+            {
+              before: 1000,
+              after: 2000,
+              name: "250 Credits",
+              nonAppStore: true,
+              keep: true,
+            },
             {
               before: 1000,
               after: 10000,
@@ -342,7 +357,7 @@ describe.skipIf(!connection)(
               currency: "USD",
               billingPeriod: testCase.billingPeriod ?? "month",
               rawHash: "history-period-rollback",
-              displayPrice: "$10.00",
+              displayPrice: testCase.displayPrice ?? "$10.00",
             };
             const [previous] = await tx
               .insert(priceObservations)

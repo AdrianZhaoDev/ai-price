@@ -56,6 +56,32 @@ describe("App Store adapter", () => {
     expect(appStoreHealthCheck(offers).ok).toBe(true);
   });
 
+  it("excludes credit packs containing currency symbols in either span order", () => {
+    const html = `<dl><dt>In-App Purchases</dt><dd>
+      <div class="text-pair"><span>250 Credits, $10</span><span>₦ 16,200.00</span></div>
+      <div class="text-pair"><span>₦ 80,900.00</span><span>1250 Credits, $50</span></div>
+      <div class="text-pair"><span>250 Credits</span><span>₦ 16,200.00</span></div>
+      <div class="text-pair"><span>ChatGPT Plus</span></div>
+      <div class="text-pair"><span>₦ 31,500.00</span><span>₦ 16,200.00</span></div>
+      <div class="text-pair"><span>₦ 6,900.00</span><span>ChatGPT Go</span></div>
+    </dd></dl>`;
+    const offers = parseAppStoreHtml({
+      html,
+      providerSlug: "chatgpt",
+      storefront: appStorefronts.find((store) => store.code === "ng")!,
+      sourceUrl: "https://apps.apple.com/ng/app/id6448311069",
+      observedAt: "2026-12-11T23:00:00.000Z",
+    });
+
+    expect(offers).toHaveLength(1);
+    expect(offers[0]).toMatchObject({
+      rawPlanName: "ChatGPT Go",
+      displayPrice: "₦ 6,900.00",
+      amountMinor: 690000,
+      parserVersion: "app-store-v4",
+    });
+  });
+
   it("treats a 404 storefront as unavailable, not a parser failure", () => {
     const offers = parseAppStoreHtml({
       html: "Not Found",
