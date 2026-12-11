@@ -346,8 +346,7 @@ const v2Fields = z.object({
     .optional(),
 });
 
-function parseModelFile(raw: string) {
-  const data = parseToml(raw);
+function translateModel(data: Record<string, unknown>) {
   if (data.schema !== 2) return data;
   const { capabilities: flags, modalities, cost } = v2Fields.parse(data);
   if (data.last_updated === undefined && data.release_date !== undefined)
@@ -399,6 +398,7 @@ export function normalizeCatalogFiles(
   fetchedAt: string,
   overlayInput: unknown = overlayData,
 ): NormalizedCatalog {
+  const authoredBases = new Map<string, Record<string, unknown>>();
   const canonical = new Map<
     string,
     { data: ModelRecord; origin: ModelCatalogOrigin }
@@ -422,8 +422,10 @@ export function normalizeCatalogFiles(
   for (const [path, raw] of files) {
     if (path.startsWith("models/") && path.endsWith(".toml")) {
       const id = tomlId(path, "models/");
+      const authored = parseToml(raw);
+      if (authored.schema === 2) authoredBases.set(id, authored);
       canonical.set(id, {
-        data: modelShape.parse(parseModelFile(raw)),
+        data: modelShape.parse(translateModel({ ...authored })),
         origin: "models.dev",
       });
     } else if (/^labs\/[^/]+\/(?:lab|provider)\.toml$/.test(path)) {
@@ -451,7 +453,7 @@ export function normalizeCatalogFiles(
       providerModels.push({
         providerId: parts[1]!,
         modelId: parts.slice(3).join("/").slice(0, -5),
-        data: authoredProviderModelShape.parse(parseModelFile(raw)),
+        data: authoredProviderModelShape.parse(parseToml(raw)),
         origin: "models.dev",
       });
     }
@@ -475,6 +477,7 @@ export function normalizeCatalogFiles(
   }
   for (const item of overlay.models) {
     if (canonical.has(item.id)) requireOverride(item, `model:${item.id}`);
+    authoredBases.delete(item.id);
     canonical.set(item.id, { data: item.data, origin: "local_overlay" });
   }
   for (const item of overlay.offerings) {
@@ -537,10 +540,9 @@ export function normalizeCatalogFiles(
       );
       continue;
     }
-    const base = structuredClone(canonical.get(canonicalId)!.data) as Record<
-      string,
-      unknown
-    >;
+    const base = structuredClone(
+      authoredBases.get(canonicalId) ?? canonical.get(canonicalId)!.data,
+    ) as Record<string, unknown>;
     const {
       base_model: _baseModel,
       base_model_omit: omit = [],
@@ -549,7 +551,7 @@ export function normalizeCatalogFiles(
     void _baseModel;
     omitPaths(base, omit);
     const merged = deepMerge(base, overrides as Record<string, unknown>);
-    const model = modelShape.parse(merged);
+    const model = modelShape.parse(translateModel(merged));
     const offering: ModelProviderOffering = {
       providerId: entry.providerId,
       providerName: provider.data.name,

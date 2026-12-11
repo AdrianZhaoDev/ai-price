@@ -486,4 +486,23 @@ it("reads v2 text token prices and capabilities without converting media charges
   expect(read().providers[0].outputPrice).toBeUndefined();
   files.set(key, original.replace("price=6", "price=-1"));
   expect(read).toThrow();
+  const baseKey = "models/lab/atlas.toml";
+  files.set(
+    baseKey,
+    files.get(baseKey)! +
+      "\n[cost.text]\ninput = {price=1}\noutput = {price=2}",
+  );
+  files.set(
+    key,
+    'schema = 2\nbase_model = "lab/atlas"\nbase_model_omit = ["cost.text", "capabilities.reasoning"]',
+  );
+  const omitted = read().providers[0];
+  expect(omitted.inputPrice).toBeUndefined();
+  expect(omitted.outputPrice).toBeUndefined();
+  expect(omitted.capabilities.reasoning).toBeUndefined();
+  files.set(
+    key,
+    'schema = 2\nbase_model = "lab/atlas"\n[cost.text]\noutput = {price=5}',
+  );
+  expect(read().providers[0]).toMatchObject({ inputPrice: 1, outputPrice: 5 });
 });
