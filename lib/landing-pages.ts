@@ -156,13 +156,14 @@ export const landingPages: LandingPageDefinition[] = [
   globalPlan(
     "chatgpt-pro-price",
     "ChatGPT Pro",
-    ["ChatGPT Pro 5x", "ChatGPT Pro 20x"],
-    "聚合 ChatGPT Pro、Pro 5x 与 Pro 20x 变体，比较不同地区的官方参考价格。",
+    ["ChatGPT Pro 100", "ChatGPT Pro 200", "ChatGPT Pro 500"],
+    "聚合 ChatGPT Pro 的 100、200 与 500 档，比较不同地区的官方参考价格。",
     "chatgpt",
     [
       "chatgpt-pro-monthly",
       "chatgpt-pro-5x-monthly",
       "chatgpt-pro-20x-monthly",
+      "chatgpt-pro-500-monthly",
     ],
     "chatgpt-price",
   ),

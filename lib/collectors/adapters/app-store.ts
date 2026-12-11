@@ -1,3 +1,4 @@
+import { isAmbiguousGeminiMonthlyPrice } from "@/lib/collectors/app-store-comparability";
 import { load } from "cheerio";
 import { fetchPage } from "@/lib/collectors/http-client";
 import {
@@ -13,7 +14,7 @@ import type {
   SourceHealth,
 } from "@/lib/collectors/types";
 
-const APP_STORE_PARSER_VERSION = "app-store-v4";
+const APP_STORE_PARSER_VERSION = "app-store-v5";
 
 export type AppStorefront = {
   code: string;
@@ -74,8 +75,9 @@ const canonicalPlanMatchers: Record<string, Array<[RegExp, string]>> = {
   chatgpt: [
     [/go/i, "chatgpt-go-monthly"],
     [/plus/i, "chatgpt-plus-monthly"],
-    [/pro.*20|20.*pro/i, "chatgpt-pro-20x-monthly"],
-    [/pro.*5|5.*pro/i, "chatgpt-pro-5x-monthly"],
+    [/\bpro\s+500\b/i, "chatgpt-pro-500-monthly"],
+    [/\b(?:pro\s+(?:200|20\s*x)|20\s*x\s+pro)\b/i, "chatgpt-pro-20x-monthly"],
+    [/\b(?:pro\s+(?:100|5\s*x)|5\s*x\s+pro)\b/i, "chatgpt-pro-5x-monthly"],
     [/pro/i, "chatgpt-pro-monthly"],
   ],
   gemini: [
@@ -254,6 +256,17 @@ export function parseAppStoreHtml(input: {
   for (const pair of stablePairs.values()) {
     try {
       const amountMinor = pair.amountMinor;
+      if (
+        isAmbiguousGeminiMonthlyPrice({
+          providerSlug: input.providerSlug,
+          storefront: input.storefront.code,
+          rawPlanName: pair.planName,
+          billingPeriod: pair.billingPeriod,
+          amountMinor,
+        })
+      ) {
+        continue;
+      }
       offers.push({
         providerSlug: input.providerSlug,
         productSlug: input.providerSlug,

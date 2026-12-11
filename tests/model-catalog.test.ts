@@ -11,6 +11,39 @@ import { isSafeModelId, modelDetailPath } from "@/lib/model-catalog/paths";
 import { sortModelProviderOfferings } from "@/lib/model-catalog/provider-sorting";
 import { assertPlausibleCatalogSnapshot } from "@/lib/model-catalog/health";
 
+import {
+  isTokenPriceComparable,
+  summarizeNonZeroPrices,
+} from "@/lib/model-catalog/prices";
+
+it("keeps evroc audio-minute rates out of per-token minima without hiding other providers", () => {
+  const canonicalModelId = "openai/whisper-large-v3-turbo";
+  expect(
+    summarizeNonZeroPrices([
+      {
+        providerId: "evroc",
+        canonicalModelId,
+        inputPrice: 0.0023,
+        outputPrice: 0,
+      },
+      {
+        providerId: "other",
+        canonicalModelId,
+        inputPrice: 0.7,
+        outputPrice: 0.8,
+      },
+    ]),
+  ).toMatchObject({
+    minInput: { providerId: "other", inputPrice: 0.7 },
+    minOutput: { providerId: "other", outputPrice: 0.8 },
+    hasZeroOutput: false,
+  });
+  expect(isTokenPriceComparable("evroc", "openai/whisper-large-v3")).toBe(
+    false,
+  );
+  expect(isTokenPriceComparable("evroc", "other/model")).toBe(true);
+});
+
 const baseModel = `
 name = "Atlas"
 description = "base description"

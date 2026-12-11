@@ -49,7 +49,7 @@ const loadCompressedProviderCatalog = unstable_cache(
     compressProviderCatalogForCache(
       await loadProviderCatalog(mode, providerId, { fallbackOnError }),
     ),
-  ["pricing-provider-catalog-v2"],
+  ["pricing-provider-catalog-v3"],
   {
     revalidate: PRICING_PAGE_REVALIDATE_SECONDS,
     tags: [PRICING_PAGE_CACHE_TAG],
@@ -108,7 +108,7 @@ async function loadPricingPageData(mode: PriceMode): Promise<PricingPageData> {
 const loadCompressedPricingPageData = unstable_cache(
   async (mode: PriceMode) =>
     compressPricingPageDataForCache(await loadPricingPageData(mode)),
-  ["pricing-page-data-v6"],
+  ["pricing-page-data-v7"],
   {
     revalidate: PRICING_PAGE_REVALIDATE_SECONDS,
     tags: [PRICING_PAGE_CACHE_TAG],

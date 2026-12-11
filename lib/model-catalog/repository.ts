@@ -11,7 +11,10 @@ import {
   modelProviderOfferings,
 } from "@/lib/db/schema";
 import { fallbackModelCatalog } from "@/lib/model-catalog/fallback";
-import { summarizeNonZeroPrices } from "@/lib/model-catalog/prices";
+import {
+  isTokenPriceComparable,
+  summarizeNonZeroPrices,
+} from "@/lib/model-catalog/prices";
 import type {
   ModelCatalogOrigin,
   ModelCatalogSummary,
@@ -89,7 +92,7 @@ export async function loadModelCatalogSummaries(
       .from(modelCatalogProviders),
     database
       .select({
-        modelId: modelProviderOfferings.canonicalModelId,
+        canonicalModelId: modelProviderOfferings.canonicalModelId,
         providerId: modelProviderOfferings.providerId,
         inputPrice: modelProviderOfferings.inputPrice,
         outputPrice: modelProviderOfferings.outputPrice,
@@ -111,12 +114,14 @@ export async function loadModelCatalogSummaries(
   const providersByModel = new Map<string, Set<string>>();
   const offeringsByModel = new Map<string, (typeof offeringRows)[number][]>();
   for (const offering of offeringRows) {
-    const values = providersByModel.get(offering.modelId) ?? new Set<string>();
+    const values =
+      providersByModel.get(offering.canonicalModelId) ?? new Set<string>();
     values.add(offering.providerId);
-    providersByModel.set(offering.modelId, values);
-    const modelOfferings = offeringsByModel.get(offering.modelId) ?? [];
+    providersByModel.set(offering.canonicalModelId, values);
+    const modelOfferings =
+      offeringsByModel.get(offering.canonicalModelId) ?? [];
     modelOfferings.push(offering);
-    offeringsByModel.set(offering.modelId, modelOfferings);
+    offeringsByModel.set(offering.canonicalModelId, modelOfferings);
   }
   return rows.map(({ model, lab }) => {
     const providerIds = [...(providersByModel.get(model.id) ?? [])].sort();
@@ -126,16 +131,24 @@ export async function loadModelCatalogSummaries(
       : undefined;
     const minInputPrice = prices
       ? prices.minInput?.inputPrice
-      : (model.minInputPrice ?? undefined);
+      : isTokenPriceComparable(model.minInputProviderId ?? "", model.id)
+        ? (model.minInputPrice ?? undefined)
+        : undefined;
     const minInputProviderId = prices
       ? prices.minInput?.providerId
-      : (model.minInputProviderId ?? undefined);
+      : minInputPrice === undefined
+        ? undefined
+        : (model.minInputProviderId ?? undefined);
     const minOutputPrice = prices
       ? prices.minOutput?.outputPrice
-      : (model.minOutputPrice ?? undefined);
+      : isTokenPriceComparable(model.minOutputProviderId ?? "", model.id)
+        ? (model.minOutputPrice ?? undefined)
+        : undefined;
     const minOutputProviderId = prices
       ? prices.minOutput?.providerId
-      : (model.minOutputProviderId ?? undefined);
+      : minOutputPrice === undefined
+        ? undefined
+        : (model.minOutputProviderId ?? undefined);
     return {
       id: model.id,
       name: model.name,
@@ -233,20 +246,34 @@ export async function loadModelDetail(
     reconstructedProviderIds.size >= row.model.providerCount;
   const minInputPrice = archivedSnapshotIsComplete
     ? minInput?.inputPrice
-    : row.model.minInputPrice !== null && row.model.minInputPrice > 0
+    : isTokenPriceComparable(
+          row.model.minInputProviderId ?? "",
+          row.model.id,
+        ) &&
+        row.model.minInputPrice !== null &&
+        row.model.minInputPrice > 0
       ? row.model.minInputPrice
       : undefined;
   const minInputProviderId = archivedSnapshotIsComplete
     ? minInput?.providerId
-    : (row.model.minInputProviderId ?? undefined);
+    : minInputPrice === undefined
+      ? undefined
+      : (row.model.minInputProviderId ?? undefined);
   const minOutputPrice = archivedSnapshotIsComplete
     ? minOutput?.outputPrice
-    : row.model.minOutputPrice !== null && row.model.minOutputPrice > 0
+    : isTokenPriceComparable(
+          row.model.minOutputProviderId ?? "",
+          row.model.id,
+        ) &&
+        row.model.minOutputPrice !== null &&
+        row.model.minOutputPrice > 0
       ? row.model.minOutputPrice
       : undefined;
   const minOutputProviderId = archivedSnapshotIsComplete
     ? minOutput?.providerId
-    : (row.model.minOutputProviderId ?? undefined);
+    : minOutputPrice === undefined
+      ? undefined
+      : (row.model.minOutputProviderId ?? undefined);
   const providerIds = [
     ...new Set(
       eligibleOfferings
@@ -296,13 +323,25 @@ export async function loadModelDetail(
       labName: row.lab.name,
       context: offering.contextTokens ?? undefined,
       output: offering.outputTokens ?? undefined,
-      inputPrice: offering.inputPrice ?? undefined,
-      outputPrice: offering.outputPrice ?? undefined,
+      inputPrice: isTokenPriceComparable(provider.id, offering.canonicalModelId)
+        ? (offering.inputPrice ?? undefined)
+        : undefined,
+      outputPrice: isTokenPriceComparable(
+        provider.id,
+        offering.canonicalModelId,
+      )
+        ? (offering.outputPrice ?? undefined)
+        : undefined,
       status: offering.status as ModelProviderOffering["status"],
       capabilities: offering.capabilities,
       inputModalities: offering.inputModalities,
       outputModalities: offering.outputModalities,
-      costDetails: offering.costDetails,
+      costDetails: isTokenPriceComparable(
+        provider.id,
+        offering.canonicalModelId,
+      )
+        ? offering.costDetails
+        : undefined,
       sourceUrl: offering.sourceUrl ?? provider.docUrl ?? undefined,
       origin: offering.origin as ModelCatalogOrigin,
     }),

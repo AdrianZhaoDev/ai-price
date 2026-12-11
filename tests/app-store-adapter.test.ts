@@ -78,7 +78,7 @@ describe("App Store adapter", () => {
       rawPlanName: "ChatGPT Go",
       displayPrice: "₦ 6,900.00",
       amountMinor: 690000,
-      parserVersion: "app-store-v4",
+      parserVersion: "app-store-v5",
     });
   });
 
@@ -156,6 +156,53 @@ describe("App Store adapter", () => {
       ["google-ai-pro-5tb-monthly", 35999],
     ]);
     expect(appStoreHealthCheck(offers).ok).toBe(true);
+  });
+
+  it.each([
+    ["co", "$ 449.000,00", "$ 44.900,00", "$ 69.900,00", 44900000],
+    ["tw", "$3,290.00", "$330.00", "$570.00", 329000],
+  ])(
+    "quarantines unverified Gemini 2 TB high quotes in %s",
+    (store, high, low, other, amount) => {
+      const parse = (entries: [string, string][]) =>
+        parseAppStoreHtml({
+          html: `<dl><dt>In-App Purchases</dt><dd>${entries
+            .map(
+              ([name, price]) =>
+                `<div class="text-pair"><span>${name}</span><span>${price}</span></div>`,
+            )
+            .join("")}</dd></dl>`,
+          providerSlug: "gemini",
+          storefront: appStorefronts.find((item) => item.code === store)!,
+          sourceUrl: `https://apps.apple.com/${store}/app/id6477489729`,
+          observedAt: "2026-12-11T23:00:00.000Z",
+        });
+
+      expect(
+        parse([
+          ["Google AI Plus (2 TB)", high],
+          ["Google AI Pro (5 TB)", other],
+        ]).map((offer) => offer.rawPlanName),
+      ).toEqual(["Google AI Pro (5 TB)"]);
+      expect(
+        parse([
+          ["Google AI Plus (2 TB)", low],
+          ["Google AI Plus (2 TB)", high],
+        ]).map((offer) => [offer.billingPeriod, offer.amountMinor]),
+      ).toContainEqual(["year", amount]);
+    },
+  );
+
+  it("maps explicit ChatGPT tiers without confusing Pro 500 with legacy 5x", () => {
+    expect(canonicalAppStorePlan("chatgpt", "ChatGPT Pro 100")).toBe(
+      "chatgpt-pro-5x-monthly",
+    );
+    expect(canonicalAppStorePlan("chatgpt", "ChatGPT Pro 200")).toBe(
+      "chatgpt-pro-20x-monthly",
+    );
+    expect(canonicalAppStorePlan("chatgpt", "ChatGPT Pro 500")).toBe(
+      "chatgpt-pro-500-monthly",
+    );
   });
 
   it("keeps SuperGrok Plus distinct from SuperGrok", () => {

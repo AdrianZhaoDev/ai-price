@@ -96,6 +96,13 @@ App Store 的 Credits 加购包不参与订阅比价。采集时先检查 IAP �
 价格；带币种符号的点数包名称不能当作价格。公开报价和价格历史也过滤旧数据中任一侧
 仍含 Credits 的 App Store 记录，保留底层观测供复核，不补猜原价。
 
+Gemini 哥伦比亚和台湾 App Store 的 AI Plus (2 TB) 高价条目若无法确认账期，暂不计入
+月费比价或历史涨跌。不得把另一款应用的同名 IAP 价格填入 Gemini 记录。ChatGPT Pro
+500 独立于旧 Pro 5x/100 档；历史记录若前后明确为不同数字档位，不认定为调价。
+
+模型目录保留 evroc Whisper 的提供方和来源，但不把按音频分钟计费的价格当作
+每百万 tokens 报价。计费单位依据 [evroc 官方价目](https://evroc.com/ai-services/think-models/)。
+
 App Store 的公开 IAP 清单可能在月付、年付或不同容量套餐集合之间切换。采集器按
 canonical plan 保存多次响应的并集，不把单次清单变短视为整个来源失效；同一套餐的新
 价格仍按正常变更处理。

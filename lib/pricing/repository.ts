@@ -1,3 +1,4 @@
+import { isAmbiguousGeminiMonthlyPrice } from "@/lib/collectors/app-store-comparability";
 import { providerCatalog } from "@/lib/data/catalog";
 import {
   getReadDatabase,
@@ -128,12 +129,22 @@ export async function loadProviderCatalog(
       if (!provider) continue;
       const observation = row.price_observations;
       const source = row.sources;
-      // Ignore legacy credit packs without falling back to older rows.
+      // Quarantine incomparable App Store rows without reviving older quotes.
       if (
         source.type === "app_store" &&
-        /\bcredits?\b/i.test(
-          `${observation.rawPlanName} ${observation.displayPrice}`,
-        )
+        ((provider.id === "chatgpt" &&
+          /^chatgpt\s+pro\s+500\b/i.test(observation.rawPlanName.trim()) &&
+          !/^chatgpt-pro-500(?:-|$)/.test(row.plans.canonicalSlug)) ||
+          /\bcredits?\b/i.test(
+            `${observation.rawPlanName} ${observation.displayPrice}`,
+          ) ||
+          isAmbiguousGeminiMonthlyPrice({
+            providerSlug: provider.id,
+            storefront: observation.storefront,
+            rawPlanName: observation.rawPlanName,
+            billingPeriod: observation.billingPeriod,
+            amountMinor: observation.amountMinor,
+          }))
       ) {
         continue;
       }

@@ -1,3 +1,4 @@
+import { geminiPlus2TbMonthlyReviewThresholds } from "@/lib/collectors/app-store-comparability";
 import { and, desc, eq, exists, ne, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { unstable_cache } from "next/cache";
@@ -91,6 +92,29 @@ export const loadSubscriptionHistory = unstable_cache(
             and concat_ws(' ', ${previous.rawPlanName}, ${previous.displayPrice},
               ${current.rawPlanName}, ${current.displayPrice}) ~* '[[:<:]]credits?[[:>:]]'
           )`,
+          // Same-name high-tier Gemini quotes without verified periods are
+          // excluded even if the archived data lacks an alternate-period row.
+          sql`not coalesce((
+            ${sources.type} = 'app_store'
+            and ${products.slug} = 'gemini'
+            and ${current.billingPeriod} = 'month'
+            and (
+              lower(regexp_replace(${previous.rawPlanName}, '[[:space:]]', '', 'g')) = 'googleaiplus(2tb)'
+              or lower(regexp_replace(${current.rawPlanName}, '[[:space:]]', '', 'g')) = 'googleaiplus(2tb)'
+            )
+            and (
+              (${current.storefront} = 'CO' and greatest(${previous.amountMinor}, ${current.amountMinor}) >= ${geminiPlus2TbMonthlyReviewThresholds.CO})
+              or (${current.storefront} = 'TW' and greatest(${previous.amountMinor}, ${current.amountMinor}) >= ${geminiPlus2TbMonthlyReviewThresholds.TW})
+            )
+          ), false)`,
+          // A changed explicit Pro tier is a different product, regardless
+          // of the canonical plan assigned by a historical parser.
+          sql`not coalesce((
+            ${sources.type} = 'app_store'
+            and ${products.slug} = 'chatgpt'
+            and substring(lower(${previous.rawPlanName}) from 'pro[[:space:]]+(100|200|500)[[:>:]]')
+              <> substring(lower(${current.rawPlanName}) from 'pro[[:space:]]+(100|200|500)[[:>:]]')
+          ), false)`,
           // The collector uses the same 6x threshold to infer annual prices
           // when both prices occur in one response. Across responses the period
           // can remain ambiguous, even after two matching price observations.
@@ -116,6 +140,6 @@ export const loadSubscriptionHistory = unstable_cache(
       })),
     };
   },
-  ["subscription-price-history-v4"],
+  ["subscription-price-history-v5"],
   { tags: [PRICING_PAGE_CACHE_TAG], revalidate: 900 },
 );
