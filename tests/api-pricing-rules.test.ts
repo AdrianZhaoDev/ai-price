@@ -628,3 +628,93 @@ Prices per request.
     );
   });
 });
+
+it("requires complete AI Studio token tables and applies only effective rates", () => {
+  const body = [
+    "4 Carbon",
+    "4 Hydrogen",
+    "4 Neon",
+    "4 Argon",
+    "3.8 Flash",
+    "3.6 Flash",
+    "3.5 Flash-Lite",
+    "3.1 Flash-Lite",
+  ]
+    .map(
+      (name) =>
+        "## Gemini " +
+        name +
+        "\n" +
+        ["Standard", "Flex", "Priority", "Batch"]
+          .map(
+            (tier) => `{% tab title="${tier}" %}
+{% table %}
+* Feature
+* Free Tier
+* Paid Tier, per 1M tokens in USD
+---
+* Input price
+* Free
+* $0.75 through December 31, 2026.
+$1.50 starting January 1, 2027.
+---
+* Output price
+* Free
+* $5
+---
+* Context caching price
+* Free
+* $0.15
+$1 per hour
+{% /table %}
+{% /tab %}`,
+          )
+          .join("\n"),
+    )
+    .join("\n");
+  const offers = parseGeminiApi(raw(body));
+  expect(offers).toHaveLength(96);
+  expect(offers.filter((o) => o.rankingEligible)).toHaveLength(24);
+  expect(offers[0].displayPrice).toBe("$0.75");
+  expect(
+    parseGeminiApi({ ...raw(body), observedAt: "2027-01-01T00:00:00Z" })[0]
+      .displayPrice,
+  ).toBe("$1.5");
+  for (const broken of [
+    body.slice(0, -100),
+    body.replace("$5", "$-5"),
+    body.replace("in USD", "in EUR"),
+    body.replace("4 Carbon", "4 Live"),
+  ])
+    expect(parseGeminiApi(raw(broken))).toEqual([]);
+});
+
+it("keeps Step Plan credit packages separate from recurring rates", () => {
+  const body = `| 档位 | 月度 Credit | 月付 | 季付 | 年付 |
+| - | - | - | - | - |
+| Plus | 1,600M | ¥99 | ¥269 | ¥936 |
+| Pro | 8,000M | ¥199 | ¥539 | ¥1,860 |
+| Max | 20,000M | ¥399 | ¥1,129 | ¥4,266 |
+
+| 加油包 | 价格 | Credit |
+| - | - | - |
+| 小油包 | ¥49 | 400M |
+| 大油包 | ¥99 | 1600M |`;
+  const offers = parseStepFunApi(raw(body));
+  expect(offers).toHaveLength(11);
+  expect(offers[5]).toMatchObject({
+    billingPeriod: "year",
+    amountMinor: 186000,
+  });
+  expect(offers[10]).toMatchObject({
+    billingPeriod: "one_time",
+    amountMinor: 9900,
+  });
+  for (const broken of [
+    body.replace("¥49", "$49"),
+    body.replace("¥99", "¥-99"),
+    body.slice(0, -12),
+    body.replace("Plus", "Mini"),
+  ])
+    expect(parseStepFunApi(raw(broken))).toEqual([]);
+});

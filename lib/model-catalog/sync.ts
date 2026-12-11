@@ -27,7 +27,7 @@ import { and, eq, isNull } from "drizzle-orm";
 
 const MODEL_CATALOG_SOURCE_SLUG = "models-dev-catalog";
 const MODEL_CATALOG_SOURCE_URL = "https://github.com/anomalyco/models.dev";
-const MODEL_CATALOG_PARSER_VERSION = "models.dev-v1";
+const MODEL_CATALOG_PARSER_VERSION = "models.dev-v2";
 
 async function ensureModelCatalogDiagnosticSource(): Promise<string> {
   return getDatabase().transaction(async (tx) => {

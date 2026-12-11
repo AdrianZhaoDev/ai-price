@@ -515,7 +515,71 @@ export function parseDoubaoApi(raw: RawCollectionResult): NormalizedOffer[] {
   return dedupeOffers(offers);
 }
 
+function parseStepCredits(raw: RawCollectionResult): NormalizedOffer[] {
+  const offers: NormalizedOffer[] = [];
+  const seen = new Set<string>();
+  const periods = {
+    月付: "month",
+    季付: "quarter",
+    年付: "year",
+    价格: "one_time",
+  } as const;
+  const normalized = raw.body.replace(/^\|(?: *- *\|)+ *$/gm, (row) =>
+    row.replaceAll("-", "---"),
+  );
+  for (const { rows } of pricingTables(normalized)) {
+    const [header, ...plans] = rows;
+    const addon = header.join("|") === "加油包|价格|Credit";
+    if (!addon && header.join("|") !== "档位|月度 Credit|月付|季付|年付")
+      continue;
+    for (const row of plans) {
+      const name = row[0];
+      const credits = row[addon ? 2 : 1];
+      if (
+        row.length !== header.length ||
+        !name ||
+        seen.has(name) ||
+        !/^\d+(?:,\d{3})*M$/.test(credits)
+      )
+        return [];
+      seen.add(name);
+      for (const label of addon
+        ? (["价格"] as const)
+        : (["月付", "季付", "年付"] as const)) {
+        const price = row[header.indexOf(label)];
+        if (!/^[¥￥][1-9]\d*(?:,\d{3})*$/.test(price)) return [];
+        const value = numberFrom(price);
+        if (!value || !Number.isSafeInteger(value * 100)) return [];
+        offers.push({
+          ...apiOffer({
+            raw,
+            providerSlug: "stepfun-api",
+            parserVersion: "stepfun-api-v5",
+            modelName: name,
+            modelOrder: seen.size,
+            priceLabel: label,
+            value,
+            unit: credits + " Credits",
+            category: addon ? "加油包" : "套餐档位",
+            rankingEligible: false,
+          }),
+          billingPeriod: periods[label],
+        });
+      }
+    }
+  }
+  return ["Plus", "Pro", "Max", "小油包", "大油包"].every((name) =>
+    seen.has(name),
+  ) && offers.length === 11
+    ? offers
+    : [];
+}
 export function parseStepFunApi(raw: RawCollectionResult): NormalizedOffer[] {
+  if (
+    raw.body.includes("月度 Credit") ||
+    raw.sourceUrl.endsWith("/step-plan/pricing")
+  )
+    return parseStepCredits(raw);
   const offers: NormalizedOffer[] = [];
   const orderFor = modelOrderer();
   for (const table of officialTables(raw.body)) {
@@ -532,7 +596,7 @@ export function parseStepFunApi(raw: RawCollectionResult): NormalizedOffer[] {
           apiOffer({
             raw,
             providerSlug: "stepfun-api",
-            parserVersion: "stepfun-api-v4",
+            parserVersion: "stepfun-api-v5",
             modelName,
             modelOrder: orderFor(modelName),
             priceLabel: label,
@@ -1171,12 +1235,105 @@ export function parseGrokApi(raw: RawCollectionResult): NormalizedOffer[] {
   });
 }
 
+function parseGeminiStudio(raw: RawCollectionResult): NormalizedOffer[] {
+  const models = [
+    "Gemini 4 Carbon",
+    "Gemini 4 Neon",
+    "Gemini 4 Hydrogen",
+    "Gemini 4 Argon",
+    "Gemini 3.8 Flash",
+    "Gemini 3.6 Flash",
+    "Gemini 3.5 Flash-Lite",
+    "Gemini 3.1 Flash-Lite",
+  ];
+  const offers: NormalizedOffer[] = [];
+  const seen = new Set<string>();
+  for (const block of raw.body.split(/^## /m).slice(1)) {
+    const modelName = block.split("\n", 1)[0].split("{%")[0].trim();
+    if (!models.includes(modelName)) continue;
+    for (const match of block.matchAll(
+      /{% tab title="(Standard|Batch|Flex|Priority)" %}\s*{% table %}([\s\S]*?){% \/table %}/g,
+    )) {
+      const section = match[1];
+      const tier = globalTier(section);
+      const [header, ...rows] = match[2].split(/^\s*---\s*$/m);
+      if (
+        !header
+          .trim()
+          .match(
+            /^\* Feature\s+\* Free Tier\s+\* Paid Tier, per 1M tokens in USD$/,
+          )
+      )
+        return [];
+      const types = new Set<string>();
+      for (const row of rows) {
+        const cells = row
+          .trim()
+          .split(/^\s*\* /m)
+          .slice(1);
+        const label = cells[0]?.trim();
+        const type =
+          label === "Input price"
+            ? "input"
+            : /^Output price(?: \(including thinking tokens\))?$/.test(label)
+              ? "output"
+              : label === "Context caching price"
+                ? "cached_input"
+                : undefined;
+        if (!type) continue;
+        if (cells.length !== 3 || types.has(type)) return [];
+        types.add(type);
+        const lines = cells[2]
+          .trim()
+          .split(/\n/)
+          .map((line) => line.trim());
+        const line =
+          lines[0].endsWith(" through December 31, 2026.") &&
+          raw.observedAt.slice(0, 10) >= "2027-01-01"
+            ? lines[1]
+            : lines[0];
+        const price = line?.match(
+          /^\$(\d+(?:\.\d{1,6})?)(?: \(text \/ image \/ video(?: \/ audio)?\))?(?: through December 31, 2026\.| starting January 1, 2027\.)?$/,
+        );
+        if (
+          !price ||
+          !Number.isFinite(Number(price[1])) ||
+          Number(price[1]) <= 0
+        )
+          return [];
+        offers.push(
+          apiOffer({
+            raw,
+            providerSlug: "gemini-api",
+            parserVersion: "gemini-api-v4",
+            modelName,
+            modelOrder: models.indexOf(modelName) + 1,
+            priceLabel: label,
+            priceType: type,
+            value: Number(price[1]),
+            currency: "USD",
+            region: "全球",
+            category: section,
+            tier: tier.label,
+            tierOrder: tier.order,
+            rankingEligible: tier.rankingEligible,
+          }),
+        );
+      }
+      const key = modelName + section;
+      if (types.size !== 3 || seen.has(key)) return [];
+      seen.add(key);
+    }
+  }
+  return seen.size === models.length * 4 ? offers : [];
+}
 export function parseGeminiApi(raw: RawCollectionResult): NormalizedOffer[] {
+  if (raw.body.includes("{% tab title=")) return parseGeminiStudio(raw);
   const $ = load(raw.body);
   if ($("table").length === 0) {
     return parseGlobalUsdTables(raw, {
       providerSlug: "gemini-api",
-      parserVersion: "gemini-api-v3",
+      parserVersion: "gemini-api-v4",
     });
   }
 
@@ -1251,7 +1408,7 @@ export function parseGeminiApi(raw: RawCollectionResult): NormalizedOffer[] {
           apiOffer({
             raw,
             providerSlug: "gemini-api",
-            parserVersion: "gemini-api-v3",
+            parserVersion: "gemini-api-v4",
             modelName,
             modelOrder: orderFor(modelName),
             priceLabel: label,

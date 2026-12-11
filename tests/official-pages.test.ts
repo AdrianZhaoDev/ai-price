@@ -80,7 +80,7 @@ describe("official table adapters", () => {
     expect(offers.every((offer) => offer.currency === "USD")).toBe(true);
     expect(offers.every((offer) => offer.region === "全球")).toBe(true);
     expect(
-      offers.every((offer) => offer.parserVersion === "kimi-membership-v2"),
+      offers.every((offer) => offer.parserVersion === "kimi-membership-v3"),
     ).toBe(true);
     const adapter = officialPageAdapters.find(
       (candidate) => candidate.id === "kimi-membership-official",
@@ -1049,4 +1049,18 @@ Max
       code: "MISSING_PRICE",
     });
   });
+});
+
+it("reads Kimi USD monthly amounts without annual equivalents or malformed prices", () => {
+  const table = (value: string) =>
+    raw(
+      `<table><tr><th>套餐</th><th>月付</th><th>年付折合每月</th></tr><tr><td>Plus</td><td>${value}</td><td>USD 15/月</td></tr></table>`,
+    );
+  expect(parseKimiMembership(table("USD 19/月"))[0]).toMatchObject({
+    amountMinor: 1900,
+    currency: "USD",
+    canonicalPlanSlug: "kimi-plus-monthly",
+  });
+  for (const price of ["USD -19/月", "USD 19/年", "USD 19.001/月", ""])
+    expect(parseKimiMembership(table(price))).toEqual([]);
 });

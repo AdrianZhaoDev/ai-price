@@ -317,6 +317,82 @@ export async function fetchModelsDevCatalog(
   return normalizeCatalogFiles(files, commit.sha, new Date().toISOString());
 }
 
+const textRate = z.object({
+  price: z.number().nonnegative(),
+  unit: z.string().optional(),
+});
+const v2Fields = z.object({
+  release_date: dateSchema.optional(),
+  capabilities: z
+    .object({
+      tools: z.object({ supported: z.boolean().optional() }).optional(),
+      reasoning: z.object({ supported: z.boolean().optional() }).optional(),
+      temperature: z.boolean().optional(),
+      structured_output: z.boolean().optional(),
+    })
+    .optional(),
+  modalities: z
+    .object({
+      input: z.array(z.string()).optional(),
+      output: z.array(z.string()).optional(),
+    })
+    .optional(),
+  cost: z
+    .object({
+      text: z
+        .object({ input: textRate.optional(), output: textRate.optional() })
+        .optional(),
+    })
+    .optional(),
+});
+
+function parseModelFile(raw: string) {
+  const data = parseToml(raw);
+  if (data.schema !== 2) return data;
+  const { capabilities: flags, modalities, cost } = v2Fields.parse(data);
+  if (data.last_updated === undefined && data.release_date !== undefined)
+    data.last_updated = data.release_date;
+  const normalize = (values: string[]) => [
+    ...new Set(
+      values.map((value) =>
+        value === "application/pdf"
+          ? "pdf"
+          : ["decision", "embedding", "reranking"].includes(value)
+            ? "text"
+            : value.split("/")[0]!,
+      ),
+    ),
+  ];
+  if (modalities?.input) {
+    data.attachment = modalities.input.some((value) => value !== "text");
+    modalities.input = normalize(modalities.input);
+  }
+  if (modalities?.output) modalities.output = normalize(modalities.output);
+  if (modalities) data.modalities = modalities;
+  for (const [key, value] of Object.entries({
+    reasoning: flags?.reasoning?.supported,
+    tool_call: flags?.tools?.supported,
+    temperature: flags?.temperature,
+    structured_output: flags?.structured_output,
+  }))
+    if (value !== undefined) data[key] = value;
+  const { input, output } = cost?.text ?? {};
+  if (
+    cost &&
+    input &&
+    output &&
+    (input.unit ?? "token") === "token" &&
+    (output.unit ?? "token") === "token"
+  ) {
+    data.cost = {
+      ...(data.cost as object),
+      input: input.price,
+      output: output.price,
+    };
+  }
+  return data;
+}
+
 export function normalizeCatalogFiles(
   files: Map<string, string>,
   version: string,
@@ -347,7 +423,7 @@ export function normalizeCatalogFiles(
     if (path.startsWith("models/") && path.endsWith(".toml")) {
       const id = tomlId(path, "models/");
       canonical.set(id, {
-        data: modelShape.parse(parseToml(raw)),
+        data: modelShape.parse(parseModelFile(raw)),
         origin: "models.dev",
       });
     } else if (/^labs\/[^/]+\/(?:lab|provider)\.toml$/.test(path)) {
@@ -375,7 +451,7 @@ export function normalizeCatalogFiles(
       providerModels.push({
         providerId: parts[1]!,
         modelId: parts.slice(3).join("/").slice(0, -5),
-        data: authoredProviderModelShape.parse(parseToml(raw)),
+        data: authoredProviderModelShape.parse(parseModelFile(raw)),
         origin: "models.dev",
       });
     }

@@ -188,7 +188,9 @@ export function parseKimiMembership(
 
   return rows.slice(1).flatMap((cells) => {
     const planName = cells[0]?.trim();
-    const displayPrice = cells[monthlyIndex]?.trim();
+    const displayPrice = cells[monthlyIndex]
+      ?.trim()
+      .replace(/^USD\s+(?=\d+(?:\.\d{1,2})?\/月$)/, "$");
     if (!planName || !displayPrice) return [];
     const offerInput = {
       providerSlug: "kimi-membership",
@@ -199,7 +201,7 @@ export function parseKimiMembership(
       channel: "official_web" as const,
       sourceUrl: raw.sourceUrl,
       observedAt: raw.observedAt,
-      parserVersion: "kimi-membership-v2",
+      parserVersion: "kimi-membership-v3",
     };
     if (/¥|￥/.test(displayPrice)) return [cnyOffer(offerInput)];
     if (/\$/.test(displayPrice)) return [usdOffer(offerInput)];
@@ -1878,7 +1880,7 @@ export const officialPageAdapters: PriceSourceAdapter[] = [
     "kimi-membership-official",
     "kimi-membership",
     "https://www.kimi.ai/zh-hans/help/membership/membership-pricing",
-    "kimi-membership-v2",
+    "kimi-membership-v3",
     parseKimiMembership,
     undefined,
     ["USD"],
@@ -1902,9 +1904,10 @@ export const officialPageAdapters: PriceSourceAdapter[] = [
   new OfficialPageAdapter(
     "step-plan-official",
     "stepfun-api",
-    "https://platform.stepfun.com/docs/zh/step-plan/overview",
-    "stepfun-api-v4",
+    "https://platform.stepfun.com/docs/zh/step-plan/pricing",
+    "stepfun-api-v5",
     parseStepFunApi,
+    "https://platform.stepfun.com/docs/zh/step-plan/pricing.md",
   ),
   new OfficialPageAdapter(
     "deepseek-pricing-official",
@@ -2105,9 +2108,9 @@ export const officialPageAdapters: PriceSourceAdapter[] = [
     "gemini-api-pricing-official",
     "gemini-api",
     "https://ai.google.dev/gemini-api/docs/pricing",
-    "gemini-api-v3",
+    "gemini-api-v4",
     parseGeminiApi,
-    "https://ai.google.dev/gemini-api/docs/pricing",
+    "https://aistudio.google.com/docs/pricing.md",
     ["USD"],
   ),
   new OfficialPageAdapter(
