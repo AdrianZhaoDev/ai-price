@@ -1561,16 +1561,19 @@ export const providerCatalog: ProviderCatalogItem[] = [
     description: "全球文本、语音、图像与视频模型",
     mode: "api",
     rank: 8,
-    sourceUrl: "https://platform.minimax.io/docs/guides/pricing-paygo.md",
+    sourceUrl: "https://platform.minimax.io/docs/pricing/overview.md",
     sourceLabel: "MiniMax 开放平台",
     sourceType: "official_api",
     color: "#FF4D4F",
     status: "verified",
-    lastCheckedAt: minimaxGlobalObservedAt,
+    lastCheckedAt: "2026-12-12T00:30:00Z",
     offers: globalApiOffers(
       "minimax-api",
-      [{ name: "MiniMax-M3", cached: 0.06, input: 0.3, output: 1.2 }],
-      minimaxGlobalObservedAt,
+      [
+        { name: "MiniMax-M4", cached: 0.05, input: 0.8, output: 3.1 },
+        { name: "MiniMax-M3.1-Flash", cached: 0.015, input: 0.15, output: 0.6 },
+      ],
+      "2026-12-12T00:30:00Z",
     ),
   },
   {

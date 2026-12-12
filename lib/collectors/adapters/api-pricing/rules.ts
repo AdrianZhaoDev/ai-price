@@ -16,6 +16,7 @@ import {
   compactLabel,
   dedupeOffers,
   firstNumberFrom,
+  markdownTables,
   normalizeTokenUnit,
   numberFrom,
   officialTables,
@@ -434,6 +435,196 @@ export function parseHunyuanApi(raw: RawCollectionResult): NormalizedOffer[] {
     }
   }
   return dedupeOffers(offers);
+}
+
+export const MINIMAX_API_SOURCE =
+  "https://platform.minimax.io/docs/pricing/overview.md";
+export const MINIMAX_API_VERSION = "minimax-api-v9";
+
+export function parseMiniMaxOverview(
+  raw: RawCollectionResult,
+): NormalizedOffer[] {
+  const body = normalizeMiniMaxMarkdown(raw.body)
+    .replace(/^(?:>\s*)+/gm, "")
+    .replace(/\|\s*:-:?\s*(?=\|)/g, "| --- ");
+  const tables = [...markdownTables(body), ...officialTables(raw.body)];
+  const offers: NormalizedOffer[] = [];
+  const order = modelOrderer();
+  for (const { rows, context } of tables) {
+    const headers = rows[0] ?? [];
+    const modelIndex = headers.findIndex((label) =>
+      /^(?:model(?: \/ api)?|api|server tool)$/i.test(label),
+    );
+    if (modelIndex < 0) continue;
+    const explicitPriceColumns = headers.flatMap((label, index) => {
+      if (index === modelIndex) return [];
+      if (!/(?:\$|\bprice\b|\bper (?:second|image)\b)/i.test(label)) return [];
+      return [{ label, index }];
+    });
+    for (const row of rows.slice(1)) {
+      const rawModel = row[modelIndex] ?? "";
+      const overrideModel = headers.indexOf("Model");
+      const modelCell =
+        overrideModel >= 0 ? (row[overrideModel] ?? "") : rawModel;
+      if (
+        !modelCell ||
+        /Provider:\s*[\w-]+/i.test(modelCell) ||
+        /About Music Models/.test(context)
+      )
+        continue;
+      const modelName =
+        modelCell.match(
+          /MiniMax-[A-Za-z0-9._-]+|speech-[0-9][A-Za-z0-9._-]+/i,
+        )?.[0] ??
+        (modelCell === "web\\search"
+          ? "web_search"
+          : modelCell.replace(/\\_/g, "_"));
+      const video =
+        headers.includes("Output Resolution") || headers.includes("Spec");
+      const qualifiers = [
+        context.includes("[tab] Standard")
+          ? "Standard"
+          : context.includes("[tab] Priority")
+            ? "Priority"
+            : "",
+        modelCell
+          .match(/(?:≤|>)\s*512k input tokens/)?.[0]
+          .replace("≤", "At most")
+          .replace(">", "Above") ?? "",
+        ...(video
+          ? ["Output Resolution", "Task Type", "Spec"].map(
+              (label) => row[headers.indexOf(label)] ?? "",
+            )
+          : []),
+        overrideModel >= 0 && headers[modelIndex] === "API" ? rawModel : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      for (const { label, index } of explicitPriceColumns) {
+        const cell = (row[index] ?? "")
+          .replace(/\\\$/g, "$")
+          .replace(/\*/g, "")
+          .trim();
+        const amount = cell.match(
+          /^\$(\d{1,5}(?:\.\d{1,6})?)(?=\s|\/|\\|$)/,
+        )?.[1];
+        if (!amount) continue;
+        const { unit, multiplier } = normalizeTokenUnit(
+          `${label} ${cell}`.replace(
+            /(?:\/|per)\s*m\s+tokens?/gi,
+            "/ million tokens",
+          ),
+        );
+        if (
+          ![
+            "/百万 tokens",
+            "/百万字符",
+            "/小时",
+            "/秒",
+            "/张",
+            "/次",
+            "/个声音",
+            "/首",
+            "/条",
+          ].includes(unit) &&
+          !unit.startsWith("/条（")
+        )
+          continue;
+        const canRank =
+          /^MiniMax-M(?:4|3(?:\.1-Flash)?)$/i.test(modelName) &&
+          unit === "/百万 tokens";
+        offers.push(
+          apiOffer({
+            raw,
+            providerSlug: "minimax-api",
+            parserVersion: MINIMAX_API_VERSION,
+            modelName,
+            modelOrder: order(modelName),
+            priceLabel: label,
+            priceType: canRank ? priceTypeFrom(label) : "other",
+            value: Number(amount),
+            unit,
+            multiplier,
+            currency: "USD",
+            region: "全球",
+            category: "MiniMax Global",
+            tier: [qualifiers, unit.startsWith("/条（") ? unit : ""]
+              .filter(Boolean)
+              .join(" · "),
+            rankingEligible: canRank,
+          }),
+        );
+      }
+    }
+  }
+  const ids = new Map<string, NormalizedOffer>();
+  for (const offer of offers) {
+    const key = offer.canonicalPlanSlug!;
+    const old = ids.get(key);
+    if (
+      old &&
+      (old.amountMinor !== offer.amountMinor || old.unit !== offer.unit)
+    )
+      return [];
+    ids.set(key, offer);
+  }
+  const results = [...ids.values()];
+  const counts = new Map<string, number>();
+  for (const offer of results)
+    counts.set(offer.modelName!, (counts.get(offer.modelName!) ?? 0) + 1);
+  const expected = {
+    "MiniMax-M4": 3,
+    "MiniMax-M3.1-Flash": 3,
+    "MiniMax-M3": 12,
+    "MiniMax-H3-Regeneration": 3,
+    "MiniMax-H3-Context-IR": 2,
+    "MiniMax-Hailuo-2.3-Fast": 3,
+    "MiniMax-Hailuo-2.3": 3,
+    "MiniMax-Hailuo-02": 5,
+    "MiniMax-H3-Image": 3,
+    "MiniMax-H3-Image-Highspeed": 3,
+    "H3-Image-Context-IR": 1,
+    "image-01 image-01-live": 1,
+    "Speech Recognition": 1,
+    "speech-2.8-hd": 2,
+    "speech-2.8-turbo": 2,
+    "Voice Design": 1,
+    "Rapid Voice Cloning": 1,
+    "speech-2.6-turbo": 1,
+    "speech-2.6-hd": 1,
+    "API-vlm": 1,
+    web_search: 1,
+    "MiniMax-H3": 6,
+    "MiniMax-H3-Highspeed": 6,
+    "MiniMax-H3-Lite": 6,
+  };
+  if (
+    Object.entries(expected).some(
+      ([model, count]) => counts.get(model) !== count,
+    )
+  )
+    return [];
+  const verifiedText = results.filter((x) => x.rankingEligible);
+  const current = ["MiniMax-M4", "MiniMax-M3.1-Flash"];
+  if (
+    !current.every((model) =>
+      ["input", "output", "cached_input"].every((type) =>
+        verifiedText.some(
+          (x) => x.modelName === model && x.priceType === type && !x.priceTier,
+        ),
+      ),
+    ) ||
+    verifiedText.filter((x) => x.modelName === "MiniMax-M3").length !== 12
+  )
+    return [];
+  if (
+    results.length !== 71 ||
+    !["/秒", "/张", "/百万字符", "/小时", "/次"].every((unit) =>
+      results.some((x) => !x.rankingEligible && x.unit === unit),
+    )
+  )
+    return [];
+  return results;
 }
 
 export function parseMiniMaxApi(raw: RawCollectionResult): NormalizedOffer[] {

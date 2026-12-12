@@ -20,7 +20,9 @@ import {
   parseKimiApi,
   parseLongCatApi,
   parseMimoApi,
-  parseMiniMaxApi,
+  MINIMAX_API_SOURCE,
+  MINIMAX_API_VERSION,
+  parseMiniMaxOverview,
   parseQwenApi,
   parseOpenAiApi,
   parseSiliconFlowApi,
@@ -1777,7 +1779,7 @@ const minimumOffersByAdapterId: Record<string, number> = {
   "gemini-api-pricing-official": 6,
   "grok-api-pricing-official": 9,
   "minimax-token-plan-official": 3,
-  "minimax-paygo-official": 67,
+  "minimax-paygo-official": 71,
 };
 
 const HUAWEI_MAAS_MINIMUM_OFFERS = 27;
@@ -2343,9 +2345,9 @@ export const officialPageAdapters: PriceSourceAdapter[] = [
   new OfficialPageAdapter(
     "minimax-paygo-official",
     "minimax-api",
-    "https://platform.minimax.io/docs/guides/pricing-paygo.md",
-    "minimax-api-v8",
-    parseMiniMaxApi,
+    MINIMAX_API_SOURCE,
+    MINIMAX_API_VERSION,
+    parseMiniMaxOverview,
     undefined,
     ["USD"],
   ),

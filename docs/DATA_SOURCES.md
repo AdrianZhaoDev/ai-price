@@ -147,7 +147,7 @@ cached-input/input/output 三类价格信号；价格数量达到门槛但缺少
 
 2026-12-12 核验：CodeBuddy 使用官方帮助中心个人会员表，排除旧青春版、老用户 ¥58 过渡续费以及企业/积分报价。GLM 读取官方路由依赖，九个套餐账期身份齐全才接收；新版空价格表不回退为旧资产报价。
 
-百度千帆 2026-12-11 版计费文档使用人民币／百万 Token。只读取有核验模型 ID 的标准在线推理报价；区分版本、上下文、峰谷和促销，忽略 OCR/批量，避免将旧文档千 Token 倍率套到新版。已退役 Kimi-K2.6 按官方退役公告排除。MiniMax、StepFun 和天翼未验证的报价不作为此批恢复数据。
+百度千帆 2026-12-11 版计费文档使用人民币／百万 Token。只读取有核验模型 ID 的标准在线推理报价；区分版本、上下文、峰谷和促销，忽略 OCR/批量，避免将旧文档千 Token 倍率套到新版。已退役 Kimi-K2.6 按官方退役公告排除。MiniMax 按量采用国际站新价表，保留 M3 服务和上下文各档，同时区分视频分辨率、时长和实际金额；第三方托管以及老用户专属音乐报价不并入新用户公开比价。
 
 ## 保留的国内官方 API 采集（16）
 
@@ -160,7 +160,7 @@ cached-input/input/output 三类价格信号；价格数量达到门槛但缺少
 |    5 | 腾讯混元             | 语言、多模态、图片、视频、向量及批量任务表    | `https://cloud.tencent.com/document/product/1823/130055`          |
 |    6 | 文心 / 百度千帆      | 标准在线推理价，保留版本、上下文和时段        | `https://cloud.baidu.com/doc/qianfan/s/wmh4sv6ya`                 |
 |    7 | 智谱 / BigModel      | 公开 JavaScript 中全部 GLM 模型价格组         | `https://bigmodel.cn/pricing`                                     |
-|    8 | MiniMax              | 全球语言、语音、视频、音乐等按量价目表（USD） | `https://platform.minimax.io/docs/guides/pricing-paygo.md`        |
+|    8 | MiniMax              | 全球语言、语音、视频、音乐等按量价目表（USD） | `https://platform.minimax.io/docs/pricing/overview.md`            |
 |    9 | 阶跃星辰             | Step Plan 主套餐和加购项                      | `https://platform.stepfun.com/docs/zh/step-plan/pricing`          |
 |   10 | 讯飞星火             | 全部模型积分消耗，按标准成员公开比例折算      | `https://www.xfyun.cn/doc/spark/TokenPlan.html`                   |
 |   11 | Xiaomi MiMo          | 人民币区的文本、语音及联网服务表              | `https://mimo.mi.com/docs/zh-CN/price/pay-as-you-go`              |
