@@ -1,3 +1,4 @@
+import { isAmbiguousGeminiMonthlyPrice } from "@/lib/collectors/app-store-comparability";
 import { providerCatalog } from "@/lib/data/catalog";
 import {
   getReadDatabase,
@@ -126,14 +127,33 @@ export async function loadProviderCatalog(
     for (const row of observations) {
       const provider = catalog.find((item) => item.id === row.products.slug);
       if (!provider) continue;
+      const observation = row.price_observations;
+      const source = row.sources;
+      // Quarantine incomparable App Store rows without reviving older quotes.
+      if (
+        source.type === "app_store" &&
+        ((provider.id === "chatgpt" &&
+          /^chatgpt\s+pro\s+500\b/i.test(observation.rawPlanName.trim()) &&
+          !/^chatgpt-pro-500(?:-|$)/.test(row.plans.canonicalSlug)) ||
+          /\bcredits?\b/i.test(
+            `${observation.rawPlanName} ${observation.displayPrice}`,
+          ) ||
+          isAmbiguousGeminiMonthlyPrice({
+            providerSlug: provider.id,
+            storefront: observation.storefront,
+            rawPlanName: observation.rawPlanName,
+            billingPeriod: observation.billingPeriod,
+            amountMinor: observation.amountMinor,
+          }))
+      ) {
+        continue;
+      }
       if (!hydratedProviderIds.has(provider.id)) {
         provider.offers = [];
         hydratedProviderIds.add(provider.id);
       }
-      const observation = row.price_observations;
       const plan = row.plans;
       const metadata = plan.metadata ?? {};
-      const source = row.sources;
       const latestChange = changeByCurrentObservation.get(observation.id);
       const previousObservation = latestChange?.previousObservationId
         ? previousById.get(latestChange.previousObservationId)

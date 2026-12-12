@@ -1,3 +1,4 @@
+import { isAmbiguousGeminiMonthlyPrice } from "@/lib/collectors/app-store-comparability";
 import { load } from "cheerio";
 import { fetchPage } from "@/lib/collectors/http-client";
 import {
@@ -12,6 +13,8 @@ import type {
   RawCollectionResult,
   SourceHealth,
 } from "@/lib/collectors/types";
+
+const APP_STORE_PARSER_VERSION = "app-store-v5";
 
 export type AppStorefront = {
   code: string;
@@ -72,8 +75,9 @@ const canonicalPlanMatchers: Record<string, Array<[RegExp, string]>> = {
   chatgpt: [
     [/go/i, "chatgpt-go-monthly"],
     [/plus/i, "chatgpt-plus-monthly"],
-    [/pro.*20|20.*pro/i, "chatgpt-pro-20x-monthly"],
-    [/pro.*5|5.*pro/i, "chatgpt-pro-5x-monthly"],
+    [/\bpro\s+500\b/i, "chatgpt-pro-500-monthly"],
+    [/\b(?:pro\s+(?:200|20\s*x)|20\s*x\s+pro)\b/i, "chatgpt-pro-20x-monthly"],
+    [/\b(?:pro\s+(?:100|5\s*x)|5\s*x\s+pro)\b/i, "chatgpt-pro-5x-monthly"],
     [/pro/i, "chatgpt-pro-monthly"],
   ],
   gemini: [
@@ -143,12 +147,23 @@ function extractPurchasePairs(
         .map((___, span) => $(span).text().replace(/\s+/g, " ").trim())
         .get()
         .filter(Boolean);
-      const displayPrice = values.find((value) =>
-        looksLikeLocalizedPrice(value, currency),
-      );
-      const planName = values.find((value) => value !== displayPrice);
+      // A credit pack can contain a currency symbol in its name, e.g.
+      // "250 Credits, $10". Reject it before deciding which side is price.
+      if (
+        values.length !== 2 ||
+        values.some((value) => /\bcredits?\b/i.test(value))
+      ) {
+        return;
+      }
+      const [first, second] = values;
+      const firstIsPrice = looksLikeLocalizedPrice(first, currency);
+      const secondIsPrice = looksLikeLocalizedPrice(second, currency);
+      if (firstIsPrice === secondIsPrice) return;
 
-      if (planName && displayPrice) pairs.push({ planName, displayPrice });
+      pairs.push({
+        planName: firstIsPrice ? second : first,
+        displayPrice: firstIsPrice ? first : second,
+      });
     });
   });
 
@@ -184,7 +199,7 @@ export function parseAppStoreHtml(input: {
         taxIncluded: null,
         sourceUrl: input.sourceUrl,
         observedAt: input.observedAt,
-        parserVersion: input.parserVersion ?? "app-store-v3",
+        parserVersion: input.parserVersion ?? APP_STORE_PARSER_VERSION,
       },
     ];
   }
@@ -195,11 +210,7 @@ export function parseAppStoreHtml(input: {
     input.html,
     input.storefront.currency,
   )
-    .filter(
-      (pair) =>
-        !/credits?/i.test(pair.planName) &&
-        !/^\d+\s*(?:gb|tb)\b/i.test(pair.planName),
-    )
+    .filter((pair) => !/^\d+\s*(?:gb|tb)\b/i.test(pair.planName))
     .map((pair) => ({
       ...pair,
       amountMinor: parseLocalizedPrice(
@@ -245,6 +256,17 @@ export function parseAppStoreHtml(input: {
   for (const pair of stablePairs.values()) {
     try {
       const amountMinor = pair.amountMinor;
+      if (
+        isAmbiguousGeminiMonthlyPrice({
+          providerSlug: input.providerSlug,
+          storefront: input.storefront.code,
+          rawPlanName: pair.planName,
+          billingPeriod: pair.billingPeriod,
+          amountMinor,
+        })
+      ) {
+        continue;
+      }
       offers.push({
         providerSlug: input.providerSlug,
         productSlug: input.providerSlug,
@@ -267,7 +289,7 @@ export function parseAppStoreHtml(input: {
         taxIncluded: null,
         sourceUrl: input.sourceUrl,
         observedAt: input.observedAt,
-        parserVersion: input.parserVersion ?? "app-store-v3",
+        parserVersion: input.parserVersion ?? APP_STORE_PARSER_VERSION,
       });
     } catch {
       // App Store can include non-price metadata in text pairs. Ignore it.
@@ -332,7 +354,7 @@ export function appStoreHealthCheck(offers: NormalizedOffer[]): SourceHealth {
 }
 
 export class AppStoreAdapter implements PriceSourceAdapter {
-  readonly parserVersion = "app-store-v3";
+  readonly parserVersion = APP_STORE_PARSER_VERSION;
   readonly id: string;
   readonly sourceUrl: string;
 

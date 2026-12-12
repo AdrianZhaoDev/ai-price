@@ -313,9 +313,10 @@ function checkedWithinIndexWindow(
 
 function providerWithCurrentOffers(
   provider: ProviderCatalogItem,
+  page: LandingPageDefinition,
   now: Date,
 ): ProviderCatalogItem | undefined {
-  const offers = provider.offers.filter((offer) =>
+  const offers = offersForLandingPage(page, provider).filter((offer) =>
     checkedWithinIndexWindow(
       offer.lastCheckedAt ?? provider.lastCheckedAt,
       now,
@@ -432,7 +433,7 @@ export function buildLandingPageData(
     ...rawApiProviders,
   ];
   const currentProviders = sourceProviders.flatMap((provider) => {
-    const current = providerWithCurrentOffers(provider, now);
+    const current = providerWithCurrentOffers(provider, page, now);
     return current ? [current] : [];
   });
   const currentProvidersById = new Map(

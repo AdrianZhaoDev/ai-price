@@ -295,6 +295,31 @@ describe("SEO landing page registry", () => {
     ).toMatchObject({ indexable: false, reason: "expired" });
   });
 
+  it("does not use an unrelated plan to age a plan-specific landing page", () => {
+    const page = landingPageBySlug.get("chatgpt-plus-price")!;
+    const check = "2026-07-31T08:00:00.000Z";
+    const source = provider("chatgpt", "global", [
+      ...["US", "GB", "JP"].map((region) => ({
+        ...globalOffer(region, "chatgpt-plus-monthly", "month", region, 100),
+        lastCheckedAt: check,
+      })),
+      {
+        ...globalOffer("other", "chatgpt-go-monthly", "month", "US", 10),
+        lastCheckedAt: "2026-07-25T08:00:00.000Z",
+      },
+    ]);
+    const data = buildLandingPageData(
+      page,
+      snapshot([source]),
+      new Date(check),
+    );
+    expect(data.quality).toMatchObject({
+      lastCheckedAt: check,
+      freshness: "fresh",
+    });
+    expect(data.summary.offerCount).toBe(3);
+  });
+
   it("uses the oldest displayed provider for freshness and excludes expired sections", () => {
     const page = landingPageBySlug.get("glm-price")!;
     const subscription = {

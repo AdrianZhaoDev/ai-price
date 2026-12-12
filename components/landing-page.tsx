@@ -656,7 +656,13 @@ export async function LandingPage({
               <div className="landing-meta-line">
                 <span>
                   <Clock3 size={15} aria-hidden="true" />
-                  {messages.landing.checkedAt}{" "}
+                  {data.quality.indexable ||
+                  visibleGlobalOffers.length > 0 ||
+                  data.summary.offerCount > 0
+                    ? locale === "en"
+                      ? "Oldest displayed quote check"
+                      : "展示报价中最早核验"
+                    : messages.landing.checkedAt}{" "}
                   {formatCheckedAt(checkedAt, locale)}
                 </span>
                 <span>

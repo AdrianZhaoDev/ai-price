@@ -56,6 +56,32 @@ describe("App Store adapter", () => {
     expect(appStoreHealthCheck(offers).ok).toBe(true);
   });
 
+  it("excludes credit packs containing currency symbols in either span order", () => {
+    const html = `<dl><dt>In-App Purchases</dt><dd>
+      <div class="text-pair"><span>250 Credits, $10</span><span>₦ 16,200.00</span></div>
+      <div class="text-pair"><span>₦ 80,900.00</span><span>1250 Credits, $50</span></div>
+      <div class="text-pair"><span>250 Credits</span><span>₦ 16,200.00</span></div>
+      <div class="text-pair"><span>ChatGPT Plus</span></div>
+      <div class="text-pair"><span>₦ 31,500.00</span><span>₦ 16,200.00</span></div>
+      <div class="text-pair"><span>₦ 6,900.00</span><span>ChatGPT Go</span></div>
+    </dd></dl>`;
+    const offers = parseAppStoreHtml({
+      html,
+      providerSlug: "chatgpt",
+      storefront: appStorefronts.find((store) => store.code === "ng")!,
+      sourceUrl: "https://apps.apple.com/ng/app/id6448311069",
+      observedAt: "2026-12-11T23:00:00.000Z",
+    });
+
+    expect(offers).toHaveLength(1);
+    expect(offers[0]).toMatchObject({
+      rawPlanName: "ChatGPT Go",
+      displayPrice: "₦ 6,900.00",
+      amountMinor: 690000,
+      parserVersion: "app-store-v5",
+    });
+  });
+
   it("treats a 404 storefront as unavailable, not a parser failure", () => {
     const offers = parseAppStoreHtml({
       html: "Not Found",
@@ -130,6 +156,53 @@ describe("App Store adapter", () => {
       ["google-ai-pro-5tb-monthly", 35999],
     ]);
     expect(appStoreHealthCheck(offers).ok).toBe(true);
+  });
+
+  it.each([
+    ["co", "$ 449.000,00", "$ 44.900,00", "$ 69.900,00", 44900000],
+    ["tw", "$3,290.00", "$330.00", "$570.00", 329000],
+  ])(
+    "quarantines unverified Gemini 2 TB high quotes in %s",
+    (store, high, low, other, amount) => {
+      const parse = (entries: [string, string][]) =>
+        parseAppStoreHtml({
+          html: `<dl><dt>In-App Purchases</dt><dd>${entries
+            .map(
+              ([name, price]) =>
+                `<div class="text-pair"><span>${name}</span><span>${price}</span></div>`,
+            )
+            .join("")}</dd></dl>`,
+          providerSlug: "gemini",
+          storefront: appStorefronts.find((item) => item.code === store)!,
+          sourceUrl: `https://apps.apple.com/${store}/app/id6477489729`,
+          observedAt: "2026-12-11T23:00:00.000Z",
+        });
+
+      expect(
+        parse([
+          ["Google AI Plus (2 TB)", high],
+          ["Google AI Pro (5 TB)", other],
+        ]).map((offer) => offer.rawPlanName),
+      ).toEqual(["Google AI Pro (5 TB)"]);
+      expect(
+        parse([
+          ["Google AI Plus (2 TB)", low],
+          ["Google AI Plus (2 TB)", high],
+        ]).map((offer) => [offer.billingPeriod, offer.amountMinor]),
+      ).toContainEqual(["year", amount]);
+    },
+  );
+
+  it("maps explicit ChatGPT tiers without confusing Pro 500 with legacy 5x", () => {
+    expect(canonicalAppStorePlan("chatgpt", "ChatGPT Pro 100")).toBe(
+      "chatgpt-pro-5x-monthly",
+    );
+    expect(canonicalAppStorePlan("chatgpt", "ChatGPT Pro 200")).toBe(
+      "chatgpt-pro-20x-monthly",
+    );
+    expect(canonicalAppStorePlan("chatgpt", "ChatGPT Pro 500")).toBe(
+      "chatgpt-pro-500-monthly",
+    );
   });
 
   it("keeps SuperGrok Plus distinct from SuperGrok", () => {

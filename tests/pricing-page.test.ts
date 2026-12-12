@@ -5,6 +5,7 @@ import {
   loadProviderCatalog,
 } from "@/lib/pricing/repository";
 import type { ProviderCatalogItem } from "@/lib/pricing/types";
+import type { Database } from "@/lib/db/client";
 import { describe, expect, it } from "vitest";
 
 describe("pricing page payload", () => {
@@ -21,6 +22,57 @@ describe("pricing page payload", () => {
         new Date("2026-07-28T03:16:43.199Z"),
       ),
     ).toBe("2026-07-31T04:00:47.289Z");
+  });
+
+  it("keeps legacy App Store credit rows out of the subscription catalog", async () => {
+    const observedAt = new Date("2026-12-11T23:00:00.000Z");
+    const row = (
+      name: string,
+      price: string,
+      slug: string,
+      amountMinor: number,
+    ) => ({
+      products: { slug: "chatgpt" },
+      plans: { canonicalSlug: slug, name },
+      sources: { type: "app_store", consecutiveFailures: 0 },
+      price_observations: {
+        id: slug,
+        rawPlanName: name,
+        displayPrice: price,
+        amountMinor,
+        currency: "NGN",
+        billingPeriod: "month",
+        storefront: "NG",
+        status: "verified",
+        observedAt,
+        lastSeenAt: observedAt,
+      },
+    });
+    const database = {
+      selectDistinctOn: () => ({
+        from: () => ({
+          innerJoin: function () {
+            return this;
+          },
+          where: () => ({
+            orderBy: async () => [
+              row("₦16,200.00", "250 Credits, $10", "reversed-credit", 25000),
+              row("250 Credits", "₦16,200.00", "credit", 1620000),
+              row("ChatGPT Go", "₦6,900.00", "chatgpt-go-monthly", 690000),
+            ],
+          }),
+        }),
+      }),
+      select: () => ({ from: () => ({ where: async () => [] }) }),
+    } as unknown as Database;
+    const [chatgpt] = await loadProviderCatalog("global", "chatgpt", {
+      database,
+      fallbackOnError: false,
+    });
+
+    expect(chatgpt.offers.map((offer) => offer.planId)).toEqual([
+      "chatgpt-go-monthly",
+    ]);
   });
 
   it("loads only the requested pricing mode", async () => {

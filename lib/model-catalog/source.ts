@@ -12,7 +12,10 @@ import { parse as parseToml } from "smol-toml";
 import { extract } from "tar-stream";
 import { z } from "zod";
 import { fetchBinaryPage, fetchPage } from "@/lib/collectors/http-client";
-import { summarizeNonZeroPrices } from "@/lib/model-catalog/prices";
+import {
+  isTokenPriceComparable,
+  summarizeNonZeroPrices,
+} from "@/lib/model-catalog/prices";
 
 const MODELS_DEV_REPOSITORY = "anomalyco/models.dev";
 const MODELS_DEV_BRANCH = "dev";
@@ -552,6 +555,10 @@ export function normalizeCatalogFiles(
     omitPaths(base, omit);
     const merged = deepMerge(base, overrides as Record<string, unknown>);
     const model = modelShape.parse(translateModel(merged));
+    const tokenPriceComparable = isTokenPriceComparable(
+      entry.providerId,
+      canonicalId,
+    );
     const offering: ModelProviderOffering = {
       providerId: entry.providerId,
       providerName: provider.data.name,
@@ -562,13 +569,15 @@ export function normalizeCatalogFiles(
         canonicalId.split("/")[0]!,
       context: model.limit?.context,
       output: model.limit?.output,
-      inputPrice: model.cost?.input,
-      outputPrice: model.cost?.output,
+      inputPrice: tokenPriceComparable ? model.cost?.input : undefined,
+      outputPrice: tokenPriceComparable ? model.cost?.output : undefined,
       status: model.status,
       capabilities: capabilities(model),
       inputModalities: model.modalities.input ?? [],
       outputModalities: model.modalities.output ?? [],
-      costDetails: model.cost as Record<string, unknown> | undefined,
+      costDetails: tokenPriceComparable
+        ? (model.cost as Record<string, unknown> | undefined)
+        : undefined,
       sourceUrl: entry.sourceUrl ?? provider.data.doc,
       origin: entry.origin,
     };
