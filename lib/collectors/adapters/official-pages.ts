@@ -13,7 +13,8 @@ import {
   parseGrokApi,
   parseClaudeApi,
   parseGeminiApi,
-  parseHuaweiMaaSApi,
+  HUAWEI_MAAS_VERSION,
+  parseHuaweiCurrentOfficial,
   parseHunyuanApi,
   KIMI_API_SOURCE,
   KIMI_API_VERSION,
@@ -263,6 +264,116 @@ export function parseMiniMaxTokenPlan(
       if (usd) return [usdOffer(input)];
       return [];
     });
+}
+
+const MINIMAX_M_PLAN_SOURCE = "https://www.minimax.io/m-plan";
+const MINIMAX_M_PLAN_VERSION = "minimax-token-plan-v5";
+const minimaxMPlanIds = new Map([
+  [106001, "Go"],
+  [106002, "Explore"],
+  [106003, "Build"],
+  [106004, "Scale"],
+]);
+
+function parseMiniMaxPlanCycle(
+  body: string,
+  cycle: 1 | 3,
+  raw: RawCollectionResult,
+): NormalizedOffer[] {
+  try {
+    const response = JSON.parse(body);
+    if (
+      response?.base_resp?.status_code !== 0 ||
+      !Array.isArray(response.cycle_resource_packages)
+    )
+      return [];
+    const visible = response.cycle_resource_packages.filter(
+      (row: { visible?: boolean }) => row?.visible === true,
+    );
+    if (visible.length !== minimaxMPlanIds.size) return [];
+    const result: NormalizedOffer[] = [];
+    const seen = new Set<number>();
+    for (const row of visible) {
+      const title = minimaxMPlanIds.get(row.combo_type);
+      const price = row.price_data?.price_tag;
+      const renewal = row.price_data?.renew_price_tag;
+      if (
+        !title ||
+        title !== row.title ||
+        seen.has(row.combo_type) ||
+        row.cycle_type !== cycle ||
+        row.can_purchase !== true ||
+        (row.currency !== "" && row.currency !== "USD") ||
+        typeof price !== "string" ||
+        !/^\d{1,5}(?:\.\d{1,2})?$/.test(price) ||
+        Number(price) <= 0 ||
+        price !== renewal
+      )
+        return [];
+      seen.add(row.combo_type);
+      const period = cycle === 1 ? "month" : "year";
+      result.push(
+        usdOffer({
+          providerSlug: "minimax-token-plan",
+          planSlug: `minimax-global-m-plan-${title.toLowerCase()}-${period}`,
+          planName: `M Plan ${title}`,
+          displayPrice: `$${price}`,
+          billingPeriod: period,
+          channel: "official_web",
+          sourceUrl: raw.sourceUrl,
+          observedAt: raw.observedAt,
+          parserVersion: MINIMAX_M_PLAN_VERSION,
+        }),
+      );
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+export function parseMiniMaxMPlan(raw: RawCollectionResult): NormalizedOffer[] {
+  try {
+    const data = JSON.parse(raw.body);
+    if (typeof data.month !== "string" || typeof data.year !== "string")
+      return [];
+    const month = parseMiniMaxPlanCycle(data.month, 1, raw);
+    const year = parseMiniMaxPlanCycle(data.year, 3, raw);
+    return month.length === 4 && year.length === 4 ? [...month, ...year] : [];
+  } catch {
+    return [];
+  }
+}
+
+class MiniMaxMPlanAdapter implements PriceSourceAdapter {
+  readonly id = "minimax-token-plan-official";
+  readonly providerSlug = "minimax-token-plan";
+  readonly sourceUrl = MINIMAX_M_PLAN_SOURCE;
+  readonly parserVersion = MINIMAX_M_PLAN_VERSION;
+  readonly quoteCurrencies = ["USD"];
+  async collect(context: CollectionContext): Promise<RawCollectionResult> {
+    const [month, year] = await Promise.all(
+      [1, 3].map((cycle) =>
+        fetchPage(
+          `https://www.minimax.io/public/api/openplatform/charge/combo/products?cycle_type=${cycle}&biz_line=2&resource_package_type=7`,
+          { observedAt: context.observedAt, signal: context.signal },
+        ),
+      ),
+    );
+    const body = JSON.stringify({ month: month.body, year: year.body });
+    return {
+      ...month,
+      sourceUrl: this.sourceUrl,
+      body,
+      contentHash: hashContent(body),
+    };
+  }
+  async parse(raw: RawCollectionResult): Promise<NormalizedOffer[]> {
+    return parseMiniMaxMPlan(raw);
+  }
+  healthCheck(offers: NormalizedOffer[]): SourceHealth {
+    return officialPageHealthCheck(offers, 8);
+  }
 }
 
 export function parseStepPlan(raw: RawCollectionResult): NormalizedOffer[] {
@@ -1778,66 +1889,8 @@ const minimumOffersByAdapterId: Record<string, number> = {
   "claude-api-pricing-official": 6,
   "gemini-api-pricing-official": 6,
   "grok-api-pricing-official": 9,
-  "minimax-token-plan-official": 3,
   "minimax-paygo-official": 71,
 };
-
-const HUAWEI_MAAS_MINIMUM_OFFERS = 27;
-const HUAWEI_MAAS_REQUIRED_MODELS = [
-  "openPangu-2.0-Pro",
-  "openPangu-2.0-Flash",
-  "GLM-5.2",
-  "GLM-5.1",
-  "Kimi-K2.6",
-  "DeepSeek-V4-Pro",
-  "DeepSeek-V4-Flash",
-  "Qwen3-30B-A3B",
-  "Qwen3-32B",
-] as const;
-const HUAWEI_MAAS_REQUIRED_PRICE_TYPES = [
-  "cached_input",
-  "input",
-  "output",
-] as const;
-
-function huaweiMaaSHealthCheck(offers: NormalizedOffer[]): SourceHealth {
-  const baseHealth = officialPageHealthCheck(
-    offers,
-    HUAWEI_MAAS_MINIMUM_OFFERS,
-  );
-  if (!baseHealth.ok) return baseHealth;
-
-  const modelNames = new Set(
-    offers
-      .map((offer) => offer.modelName?.trim())
-      .filter((modelName): modelName is string => Boolean(modelName)),
-  );
-  const priceTypes = new Set(
-    offers.flatMap((offer) => (offer.priceType ? [offer.priceType] : [])),
-  );
-  const missingPriceTypes = HUAWEI_MAAS_REQUIRED_PRICE_TYPES.filter(
-    (priceType) => !priceTypes.has(priceType),
-  );
-  const missingModels = HUAWEI_MAAS_REQUIRED_MODELS.filter(
-    (modelName) => !modelNames.has(modelName),
-  );
-  if (missingModels.length > 0 || missingPriceTypes.length > 0) {
-    return {
-      ok: false,
-      code: "STRUCTURE_CHANGED",
-      message:
-        "Huawei MaaS price table did not include its verified model and price-type baseline.",
-      details: {
-        modelCount: modelNames.size,
-        requiredModels: [...HUAWEI_MAAS_REQUIRED_MODELS],
-        missingModels,
-        priceTypes: [...priceTypes].sort(),
-        missingPriceTypes,
-      },
-    };
-  }
-  return baseHealth;
-}
 
 const globalApiAdapterIds = new Set([
   "openai-api-pricing-official",
@@ -2046,7 +2099,7 @@ export class OfficialPageAdapter implements PriceSourceAdapter {
       return officialPageHealthCheck(offers, 4);
     }
     if (this.id === "huawei-maas-pricing-official") {
-      return huaweiMaaSHealthCheck(offers);
+      return officialPageHealthCheck(offers, 22);
     }
     const baseHealth = officialPageHealthCheck(
       offers,
@@ -2269,15 +2322,7 @@ export const officialPageAdapters: PriceSourceAdapter[] = [
     "stepfun-membership-v2",
     parseStepFunMembership,
   ),
-  new OfficialPageAdapter(
-    "minimax-token-plan-official",
-    "minimax-token-plan",
-    "https://platform.minimax.io/docs/guides/pricing-token-plan.md",
-    "minimax-token-plan-v4",
-    parseMiniMaxTokenPlan,
-    undefined,
-    ["USD"],
-  ),
+  new MiniMaxMPlanAdapter(),
   new OfficialPageAdapter(
     "step-plan-official",
     "stepfun-api",
@@ -2458,8 +2503,8 @@ export const officialPageAdapters: PriceSourceAdapter[] = [
     "huawei-maas-pricing-official",
     "huawei-maas-api",
     "https://support.huaweicloud.com/price-maas/price-maas-0002.html",
-    "huawei-maas-api-v7",
-    parseHuaweiMaaSApi,
+    HUAWEI_MAAS_VERSION,
+    parseHuaweiCurrentOfficial,
   ),
   new OfficialPageAdapter(
     "teleai-pricing-official",

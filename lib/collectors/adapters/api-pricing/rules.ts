@@ -1106,6 +1106,85 @@ export function parseSiliconFlowApi(
   return dedupeOffers(offers);
 }
 
+export const HUAWEI_MAAS_VERSION = "huawei-maas-api-v8";
+
+export function parseHuaweiCurrentOfficial(
+  raw: RawCollectionResult,
+): NormalizedOffer[] {
+  const expected = new Map<string, string[]>([
+    ["openPangu-2.1-Pro", ["-"]],
+    ["GLM-5.4", ["-"]],
+    ["GLM-5.3", ["-"]],
+    ["GLM-5.2-Arkts-Spark", ["-"]],
+    ["GLM-5.2", ["时段1", "时段2"]],
+    ["DeepSeek-V4.1-Flash-1017", ["时段1", "时段2"]],
+  ]);
+  const retired = new Set(["openPangu-2.0-Pro", "openPangu-2.0-Flash"]);
+  const tables = officialTables(raw.body).filter(({ rows }) => {
+    const [head, sub] = rows;
+    return (
+      head?.[0] === "模型名称" &&
+      head?.[1] === "是否支持忙闲时" &&
+      head?.[2] === "单次请求的Token数" &&
+      head?.[3] === "时段" &&
+      /单价[（(]元\s*\/\s*百万\s*tokens[）)]/i.test(head?.[4] ?? "") &&
+      sub?.slice(4, 7).join("|") === "输入（缓存命中）|输入|输出"
+    );
+  });
+  if (tables.length !== 1) return [];
+  const order = modelOrderer();
+  const seen = new Set<string>();
+  const offers: NormalizedOffer[] = [];
+  for (const [tierOrder, row] of tables[0].rows.slice(2).entries()) {
+    const [modelName, usesTime, contextLimit, period, cache, input, output] =
+      row;
+    if (retired.has(modelName)) continue;
+    const allowed = expected.get(modelName);
+    const tier = period === "-" || period === "—" ? "-" : period;
+    const key = modelName + "|" + tier;
+    if (
+      !allowed?.includes(tier) ||
+      seen.has(key) ||
+      !/^[-—]$/.test(contextLimit ?? "") ||
+      (tier === "-" ? usesTime !== "否" : usesTime !== "是")
+    )
+      return [];
+    seen.add(key);
+    for (const [priceType, priceLabel, value] of [
+      ["cached_input", "输入（缓存命中）", cache],
+      ["input", "输入", input],
+      ["output", "输出", output],
+    ] as const) {
+      if (modelName === "GLM-5.2" && priceType === "cached_input") {
+        if (!/^[-—]$/.test(value ?? "")) return [];
+        continue;
+      }
+      const amount = Number(value);
+      if (
+        !/^\d{1,5}(?:\.\d{1,6})?$/.test(value ?? "") ||
+        !(amount >= 0.000001 && amount <= 10000)
+      )
+        return [];
+      offers.push(
+        apiOffer({
+          raw,
+          providerSlug: "huawei-maas-api",
+          parserVersion: HUAWEI_MAAS_VERSION,
+          modelName,
+          modelOrder: order(modelName),
+          priceType,
+          priceLabel,
+          value: amount,
+          category: "华为云 MaaS",
+          tier: tier === "-" ? undefined : `是 · ${tier}`,
+          tierOrder,
+        }),
+      );
+    }
+  }
+  return seen.size === 8 && offers.length === 22 ? offers : [];
+}
+
 export function parseHuaweiMaaSApi(
   raw: RawCollectionResult,
 ): NormalizedOffer[] {

@@ -33,7 +33,7 @@ const openAiApiObservedAt = "2026-09-23T00:00:00Z";
 const traeObservedAt = "2026-09-17T05:33:29Z";
 const traeFxRate = 6.7078078884;
 const traeFxObservedAt = "2026-09-17T00:00:00Z";
-const minimaxGlobalObservedAt = "2026-09-15T18:13:00+08:00";
+const minimaxGlobalObservedAt = "2026-12-12T00:33:00Z";
 const globalApiFxRate = 1 / 0.14797;
 
 function globalApiOffers(
@@ -424,7 +424,7 @@ export const providerCatalog: ProviderCatalogItem[] = [
     sourceLabel: "阶跃星辰官方订阅页",
     sourceType: "official_web",
     color: "#6D5DFB",
-    status: "verified",
+    status: "stale",
     lastCheckedAt: observedAt,
     offers: [
       {
@@ -437,7 +437,7 @@ export const providerCatalog: ProviderCatalogItem[] = [
         convertedCny: 9.9,
         billingPeriod: "week",
         note: "250 积分",
-        status: "verified",
+        status: "stale",
         observedAt,
       },
       {
@@ -450,7 +450,7 @@ export const providerCatalog: ProviderCatalogItem[] = [
         convertedCny: 39,
         billingPeriod: "month",
         note: "1300 积分",
-        status: "verified",
+        status: "stale",
         observedAt,
       },
       {
@@ -463,7 +463,7 @@ export const providerCatalog: ProviderCatalogItem[] = [
         convertedCny: 99,
         billingPeriod: "month",
         note: "4500 积分",
-        status: "verified",
+        status: "stale",
         observedAt,
       },
       {
@@ -476,7 +476,7 @@ export const providerCatalog: ProviderCatalogItem[] = [
         convertedCny: 199,
         billingPeriod: "month",
         note: "10000 积分",
-        status: "verified",
+        status: "stale",
         observedAt,
       },
       {
@@ -489,7 +489,7 @@ export const providerCatalog: ProviderCatalogItem[] = [
         convertedCny: 499,
         billingPeriod: "month",
         note: "27000 积分",
-        status: "verified",
+        status: "stale",
         observedAt,
       },
     ],
@@ -498,53 +498,39 @@ export const providerCatalog: ProviderCatalogItem[] = [
     id: "minimax-token-plan",
     name: "MiniMax",
     label: "MiniMax",
-    description: "官方全球 Token Plan 月度订阅",
+    description: "官方全球 M Plan 月度及年度订阅",
     mode: "china-subscription",
     rank: 5,
-    sourceUrl: "https://platform.minimax.io/docs/guides/pricing-token-plan.md",
+    sourceUrl: "https://www.minimax.io/m-plan",
     sourceLabel: "MiniMax 开放平台",
     sourceType: "official_web",
     color: "#FF4D4F",
     status: "verified",
     lastCheckedAt: minimaxGlobalObservedAt,
-    offers: [
-      {
-        id: "minimax-global-plus",
-        planId: "minimax-global-token-plus-month",
-        planName: "Plus",
-        amountMinor: 2200,
-        currency: "USD",
-        displayPrice: "$22",
-        convertedCny: Number((22 * globalApiFxRate).toFixed(2)),
-        billingPeriod: "month",
-        status: "verified",
-        observedAt: minimaxGlobalObservedAt,
-      },
-      {
-        id: "minimax-global-max",
-        planId: "minimax-global-token-max-month",
-        planName: "Max",
-        amountMinor: 5500,
-        currency: "USD",
-        displayPrice: "$55",
-        convertedCny: Number((55 * globalApiFxRate).toFixed(2)),
-        billingPeriod: "month",
-        status: "verified",
-        observedAt: minimaxGlobalObservedAt,
-      },
-      {
-        id: "minimax-global-ultra",
-        planId: "minimax-global-token-ultra-month",
-        planName: "Ultra",
-        amountMinor: 13200,
-        currency: "USD",
-        displayPrice: "$132",
-        convertedCny: Number((132 * globalApiFxRate).toFixed(2)),
-        billingPeriod: "month",
-        status: "verified",
-        observedAt: minimaxGlobalObservedAt,
-      },
-    ],
+    offers: (
+      [
+        ["Go", 22, 220],
+        ["Explore", 55, 550],
+        ["Build", 132, 1320],
+        ["Scale", 200, 2000],
+      ] as const
+    ).flatMap(([name, month, year]) =>
+      (["month", "year"] as const).map((period) => {
+        const total = period === "month" ? month : year;
+        const planId = `minimax-global-m-plan-${name.toLowerCase()}-${period}`;
+        return {
+          id: planId,
+          planId,
+          planName: `M Plan ${name}`,
+          amountMinor: total * 100,
+          currency: "USD",
+          displayPrice: `$${total}`,
+          billingPeriod: period,
+          status: "verified" as const,
+          observedAt: minimaxGlobalObservedAt,
+        };
+      }),
+    ),
   },
   {
     id: "qwen-token-plan",
@@ -1899,33 +1885,29 @@ export const providerCatalog: ProviderCatalogItem[] = [
     sourceType: "official_api",
     color: "#C7000B",
     status: "verified",
-    lastCheckedAt: observedAt,
-    offers: [
-      {
-        id: "huawei-v4-pro-input",
-        planId: "deepseek-v4-pro-input",
-        planName: "DeepSeek-V4-Pro · 输入",
-        amountMinor: 1200,
-        currency: "CNY",
-        displayPrice: "¥12",
-        billingPeriod: "usage",
-        unit: "/百万 tokens",
-        status: "verified",
-        observedAt,
-      },
-      {
-        id: "huawei-v4-pro-output",
-        planId: "deepseek-v4-pro-output",
-        planName: "DeepSeek-V4-Pro · 输出",
-        amountMinor: 2400,
-        currency: "CNY",
-        displayPrice: "¥24",
-        billingPeriod: "usage",
-        unit: "/百万 tokens",
-        status: "verified",
-        observedAt,
-      },
-    ],
+    lastCheckedAt: "2026-12-12T00:35:00Z",
+    offers: (
+      [
+        ["cached_input", "输入（缓存命中）", 0.04],
+        ["input", "输入", 2],
+        ["output", "输出", 8],
+      ] as const
+    ).map(([type, label, value]) => ({
+      id: `huawei-v4-1-flash-1017-${type}-day`,
+      planId: `deepseek-v4-1-flash-1017-${type}-${type === "cached_input" ? "输入-缓存命中" : label}-华为云-maas-是-时段1`,
+      planName: `DeepSeek-V4.1-Flash-1017 · ${label} · 时段1`,
+      modelName: "DeepSeek-V4.1-Flash-1017",
+      modelSlug: "deepseek-v4-1-flash-1017",
+      priceType: type,
+      priceTier: "是 · 时段1",
+      amountMinor: value * 100,
+      currency: "CNY",
+      displayPrice: `¥${value}`,
+      billingPeriod: "usage" as const,
+      unit: "/百万 tokens",
+      status: "verified" as const,
+      observedAt: "2026-12-12T00:35:00Z",
+    })),
   },
   {
     id: "teleai-api",
@@ -1938,7 +1920,7 @@ export const providerCatalog: ProviderCatalogItem[] = [
     sourceLabel: "天翼 AI 开放平台",
     sourceType: "official_api",
     color: "#0072BC",
-    status: "verified",
+    status: "stale",
     lastCheckedAt: observedAt,
     offers: [
       {
@@ -1950,7 +1932,7 @@ export const providerCatalog: ProviderCatalogItem[] = [
         displayPrice: "¥10",
         billingPeriod: "usage",
         unit: "/15天/QPS",
-        status: "verified",
+        status: "stale",
         observedAt,
       },
       {
@@ -1962,7 +1944,7 @@ export const providerCatalog: ProviderCatalogItem[] = [
         displayPrice: "¥2500",
         billingPeriod: "usage",
         unit: "/月/QPS",
-        status: "verified",
+        status: "stale",
         observedAt,
       },
     ],

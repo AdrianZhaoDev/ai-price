@@ -24,6 +24,7 @@ import {
   parseMimoTokenPlan,
   parseMiniMaxPaygo,
   parseMiniMaxTokenPlan,
+  parseMiniMaxMPlan,
   parseQoderPricing,
   parseQwenPricing,
   parseQwenTokenPlan,
@@ -37,7 +38,7 @@ import {
   parseTraePricing,
 } from "@/lib/collectors/adapters/official-pages";
 import { hashContent } from "@/lib/collectors/http-client";
-import { parseHuaweiMaaSApi } from "@/lib/collectors/adapters/api-pricing/rules";
+import { parseHuaweiCurrentOfficial } from "@/lib/collectors/adapters/api-pricing/rules";
 import type { RawCollectionResult } from "@/lib/collectors/types";
 
 function raw(body: string): RawCollectionResult {
@@ -139,10 +140,65 @@ describe("official table adapters", () => {
     const adapter = officialPageAdapters.find(
       (item) => item.id === "minimax-token-plan-official",
     )!;
-    expect(adapter.sourceUrl).toBe(
-      "https://platform.minimax.io/docs/guides/pricing-token-plan.md",
-    );
-    expect(adapter.healthCheck(offers)).toMatchObject({ ok: true });
+    expect(adapter.sourceUrl).toBe("https://www.minimax.io/m-plan");
+    expect(adapter.healthCheck(offers)).toMatchObject({ ok: false });
+  });
+
+  it("keeps new public M Plan monthly and annual totals separate from hidden Token Plan renewals", () => {
+    const cycle = (cycle_type: number, prices: number[]) =>
+      JSON.stringify({
+        base_resp: { status_code: 0 },
+        cycle_resource_packages: [
+          ...["Go", "Explore", "Build", "Scale"].map((title, i) => ({
+            title,
+            combo_type: 106001 + i,
+            cycle_type,
+            visible: true,
+            can_purchase: true,
+            currency: "",
+            price_data: {
+              price_tag: String(prices[i]),
+              renew_price_tag: String(prices[i]),
+              original_price_tag: "99",
+            },
+          })),
+          { title: "Ultra", visible: false, price_data: { price_tag: "132" } },
+        ],
+      });
+    const month = cycle(1, [22, 55, 132, 200]);
+    const year = cycle(3, [220, 550, 1320, 2000]);
+    const offers = parseMiniMaxMPlan(raw(JSON.stringify({ month, year })));
+    expect(
+      officialPageAdapters
+        .find((item) => item.id === "minimax-token-plan-official")!
+        .healthCheck(offers),
+    ).toMatchObject({ ok: true });
+    expect(offers.map((o) => [o.billingPeriod, o.amountMinor])).toEqual([
+      ["month", 2200],
+      ["month", 5500],
+      ["month", 13200],
+      ["month", 20000],
+      ["year", 22000],
+      ["year", 55000],
+      ["year", 132000],
+      ["year", 200000],
+    ]);
+    expect(
+      parseMiniMaxMPlan(raw(JSON.stringify({ month, year: month }))),
+    ).toEqual([]);
+    expect(
+      parseMiniMaxMPlan(
+        raw(
+          JSON.stringify({
+            month,
+            year: year.replace(
+              '"renew_price_tag":"220"',
+              '"renew_price_tag":"240"',
+            ),
+          }),
+        ),
+      ),
+    ).toEqual([]);
   });
 
   it("rejects an incomplete MiniMax global price overview", async () => {
@@ -1015,109 +1071,53 @@ describe("official table adapters", () => {
     }
   });
 
-  it("requires Huawei MaaS's current model and price-type baseline", () => {
-    const sample = parseGlmCodingPlan(
-      raw(
-        '{type:"lite",unitKey:"month",productId:"lite",salePrice:118,renewAmount:118}',
-      ),
-    )[0]!;
-    const modelNames = [
-      "openPangu-2.0-Pro",
-      "openPangu-2.0-Flash",
-      "GLM-5.2",
-      "GLM-5.1",
-      "Kimi-K2.6",
-      "DeepSeek-V4-Pro",
-      "DeepSeek-V4-Flash",
-      "Qwen3-30B-A3B",
-      "Qwen3-32B",
-    ];
-    const priceTypes = ["cached_input", "input", "output"] as const;
-    const baseline = Array.from({ length: 27 }, (_, index) => ({
-      ...sample,
-      canonicalPlanSlug: `huawei-model-${index}`,
-      rawPlanName: `${modelNames[index % modelNames.length]} · Price ${index}`,
-      modelName: modelNames[index % modelNames.length],
-      priceType: priceTypes[index % priceTypes.length],
-    }));
-    const adapter = officialPageAdapters.find(
-      (candidate) => candidate.id === "huawei-maas-pricing-official",
+  it("checks the December Huawei MaaS rate table without reviving retired models or inventing a cache price", () => {
+    const rows = [
+      ["openPangu-2.0-Pro", "否", "0≤Token<32K", "-", "0.8", "3.2", "14.5"],
+      ["openPangu-2.0-Flash", "否", "-", "-", "0.2", "0.8", "1.6"],
+      ["openPangu-2.1-Pro", "否", "-", "-", "0.016", "0.8", "3.2"],
+      ["GLM-5.4", "否", "-", "-", "2", "8", "28"],
+      ["GLM-5.3", "否", "-", "-", "2", "8", "28"],
+      ["GLM-5.2-Arkts-Spark", "否", "-", "-", "2.4", "9.6", "33.6"],
+      ["GLM-5.2", "是", "-", "时段1", "-", "8", "28"],
+      ["GLM-5.2", "是", "-", "时段2", "-", "5.6", "19.6"],
+      ["DeepSeek-V4.1-Flash-1017", "是", "-", "时段1", "0.04", "2", "8"],
+      ["DeepSeek-V4.1-Flash-1017", "是", "-", "时段2", "0.02", "1", "4"],
+    ].map(
+      (cells) =>
+        `<tr>${cells.map((cell) => `<td>${cell.replace("<", "&lt;")}</td>`).join("")}</tr>`,
     );
-
-    expect(adapter).toBeDefined();
-    expect(adapter!.healthCheck(baseline)).toMatchObject({ ok: true });
-    expect(adapter!.healthCheck(baseline.slice(0, -1))).toMatchObject({
-      ok: false,
-      code: "MISSING_PRICE",
-    });
+    const html = (body = rows.join("")) => `<table>
+       <tr><th rowspan="2">模型名称</th><th rowspan="2">是否支持忙闲时</th><th rowspan="2">单次请求的Token数</th><th rowspan="2">时段</th><th colspan="3">单价（元/百万Tokens）</th></tr>
+       <tr><th>输入（缓存命中）</th><th>输入</th><th>输出</th></tr>${body}</table>`;
+    const offers = parseHuaweiCurrentOfficial(raw(html()));
+    expect(offers).toHaveLength(22);
+    expect(offers.some((o) => o.modelName?.startsWith("openPangu-2.0"))).toBe(
+      false,
+    );
     expect(
-      adapter!.healthCheck(
-        baseline.map((offer) => ({ ...offer, priceType: "input" })),
+      offers.filter(
+        (o) => o.modelName === "GLM-5.2" && o.priceType === "cached_input",
       ),
-    ).toMatchObject({ ok: false, code: "STRUCTURE_CHANGED" });
+    ).toEqual([]);
     expect(
-      adapter!.healthCheck(
-        baseline.map((offer) => ({ ...offer, modelName: "GLM-5.2" })),
-      ),
-    ).toMatchObject({
-      ok: false,
-      code: "STRUCTURE_CHANGED",
-      details: { missingModels: expect.any(Array) },
-    });
-  });
-
-  it("accepts the current Huawei MaaS public pricing table", () => {
-    const current = parseHuaweiMaaSApi(
-      raw(`<table>
-        <tr><th rowspan="2">模型名称</th><th rowspan="2">单次请求的Token数</th><th colspan="3">单价（元/百万Tokens）</th></tr>
-        <tr><th>输入（缓存命中）</th><th>输入</th><th>输出</th></tr>
-        <tr><td rowspan="2">openPangu-2.0-Pro</td><td>0≤Token&lt;32K</td><td>0.8</td><td>3.2</td><td>14.5</td></tr>
-        <tr><td>Token≥32K</td><td>1.2</td><td>4.8</td><td>17.6</td></tr>
-        <tr><td>openPangu-2.0-Flash</td><td>-</td><td>0.2</td><td>0.8</td><td>1.6</td></tr>
-        <tr><td>GLM-5.2</td><td>-</td><td>-</td><td>8</td><td>28</td></tr>
-        <tr><td rowspan="2">GLM-5.1</td><td>0≤Token&lt;32K</td><td>-</td><td>6</td><td>24</td></tr>
-        <tr><td>Token≥32K</td><td>-</td><td>8</td><td>28</td></tr>
-        <tr><td>Kimi-K2.6</td><td>-</td><td>-</td><td>6.5</td><td>27</td></tr>
-        <tr><td>DeepSeek-V4-Pro</td><td>-</td><td>-</td><td>12</td><td>24</td></tr>
-        <tr><td>DeepSeek-V4-Flash</td><td>-</td><td>-</td><td>1</td><td>2</td></tr>
-        <tr><td>Qwen3-30B-A3B</td><td>-</td><td>-</td><td>0.75</td><td>思考模式：7.5 非思考模式：3</td></tr>
-        <tr><td>Qwen3-32B</td><td>-</td><td>-</td><td>2</td><td>思考模式：20 非思考模式：8</td></tr>
-      </table>`),
-    );
-    const adapter = officialPageAdapters.find(
-      (candidate) => candidate.id === "huawei-maas-pricing-official",
-    );
-
-    expect(current).toHaveLength(27);
-    expect(current).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          modelName: "Qwen3-30B-A3B",
-          priceType: "output",
-          amountMinor: 750,
-          priceTier: expect.stringContaining("思考模式"),
-        }),
-        expect.objectContaining({
-          modelName: "Qwen3-32B",
-          priceType: "output",
-          amountMinor: 2000,
-          priceTier: expect.stringContaining("思考模式"),
-        }),
-        expect.objectContaining({
-          modelName: "Qwen3-30B-A3B",
-          priceType: "output",
-          amountMinor: 300,
-          priceTier: expect.stringContaining("非思考模式"),
-        }),
-        expect.objectContaining({
-          modelName: "Qwen3-32B",
-          priceType: "output",
-          amountMinor: 800,
-          priceTier: expect.stringContaining("非思考模式"),
-        }),
-      ]),
-    );
-    expect(adapter?.healthCheck(current)).toMatchObject({ ok: true });
+      offers.find(
+        (o) =>
+          o.modelName === "DeepSeek-V4.1-Flash-1017" &&
+          o.priceType === "cached_input" &&
+          o.priceTier === "是 · 时段1",
+      )?.amountMinor,
+    ).toBe(4);
+    expect(
+      parseHuaweiCurrentOfficial(raw(html(rows.slice(0, -1).join("")))),
+    ).toEqual([]);
+    expect(parseHuaweiCurrentOfficial(raw(html() + html()))).toEqual([]);
+    expect(
+      parseHuaweiCurrentOfficial(raw(html().replace("0.04", "4e-2"))),
+    ).toEqual([]);
+    expect(
+      parseHuaweiCurrentOfficial(raw(html().replace("时段2", "时段3"))),
+    ).toEqual([]);
   });
 
   it("parses GLM monthly and quarterly prices from the rendered fallback", () => {

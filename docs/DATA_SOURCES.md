@@ -116,7 +116,7 @@ canonical plan 保存多次响应的并集，不把单次清单变短视为整�
 |    2 | 智谱 GLM Coding Plan       | Lite / Pro / Max 月、季、年付       | `https://www.bigmodel.cn/claude-code`                                  |
 |    3 | Kimi                       | Plus、Pro、Max、Ultra 月付          | `https://www.kimi.ai/zh-hans/help/membership/membership-pricing`       |
 |    4 | 阶跃星辰                   | 周卡与四档月卡                      | `https://chat.stepfun.com/subscription`                                |
-|    5 | MiniMax                    | 全球 Token Plan（USD）              | `https://platform.minimax.io/docs/guides/pricing-token-plan.md`        |
+|    5 | MiniMax                    | 全球 M Plan 月付、年付（USD）       | `https://www.minimax.io/m-plan`                                        |
 |    6 | 通义千问                   | 个人 Token Plan                     | `https://help.aliyun.com/zh/model-studio/token-plan-personal-overview` |
 |    7 | 百度千帆                   | Token 福利包                        | `https://cloud.baidu.com/doc/qianfan/s/Smoghsq3g`                      |
 |    8 | 讯飞星火                   | Token Plan                          | `https://www.xfyun.cn/doc/spark/TokenPlan.html`                        |
@@ -141,13 +141,13 @@ VPS 的页面 SSR 返回 `isProductListFallback=true`，不可采用其中的旧
 无法返回完整四档月付报价，也拒绝写入并保留最后有效报价。VPS 与其他地区可能得到
 不同金额，不能混作同一轮价格；若官方公开入口不再提供可验证的价格载荷，采集失败。
 
-Huawei MaaS API 的健康检查要求至少 27 个报价、9 个已验证模型以及
-cached-input/input/output 三类价格信号；价格数量达到门槛但缺少模型或价格类型仍会报
-`STRUCTURE_CHANGED`，不会写入不完整结果。
+华为云 MaaS 按 2026-12-10 官方文本生成表核验。结合退役公告排除贵阳一区已下线的两款 openPangu-2.0；保留 6 个型号、8 个时段或默认档、22 个公开单价。GLM-5.2 缓存列未公开，不记为零；不采用示例计算或不同区域的价格。生产仍需能读取同一官方页面。
 
 2026-12-12 核验：CodeBuddy 使用官方帮助中心个人会员表，排除旧青春版、老用户 ¥58 过渡续费以及企业/积分报价。GLM 读取官方路由依赖，九个套餐账期身份齐全才接收；新版空价格表不回退为旧资产报价。
 
 百度千帆 2026-12-11 版计费文档使用人民币／百万 Token。只读取有核验模型 ID 的标准在线推理报价；区分版本、上下文、峰谷和促销，忽略 OCR/批量，避免将旧文档千 Token 倍率套到新版。已退役 Kimi-K2.6 按官方退役公告排除。MiniMax 按量采用国际站新价表，保留 M3 服务和上下文各档，同时区分视频分辨率、时长和实际金额；第三方托管以及老用户专属音乐报价不并入新用户公开比价。
+
+当前阶跃星辰 AI 会员官网只可确认权益，无法核验金额，天翼 AI 当前公开文档也未确认货币报价；采集失败时保留历史并标为过期，不用 Step Plan、旧 TeleMM 或示例价格代替。
 
 ## 保留的国内官方 API 采集（16）
 

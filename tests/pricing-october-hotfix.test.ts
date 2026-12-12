@@ -25,8 +25,10 @@ describe("official pricing page format changes", () => {
     const adapter = officialPageAdapters.find(
       (a) => a.id === "minimax-token-plan-official",
     )!;
+    // This parses the legacy table for regression purposes, but the active
+    // M Plan adapter must reject a legacy-only result.
     expect(adapter.healthCheck(parseMiniMaxTokenPlan(raw(plans()))).ok).toBe(
-      true,
+      false,
     );
     for (const prices of [
       "$22 /month | | $132 /month",
