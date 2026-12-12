@@ -5,7 +5,6 @@ import {
   parseBaiduPricing,
   parseBaiduTokenPackage,
   parseCodeBuddyPricing,
-  isCodeBuddyPlanAsset,
   parseComatePricing,
   parseDeepSeekPricing,
   parseDoubaoPricing,
@@ -25,6 +24,7 @@ import {
   parseMimoTokenPlan,
   parseMiniMaxPaygo,
   parseMiniMaxTokenPlan,
+  parseMiniMaxMPlan,
   parseQoderPricing,
   parseQwenPricing,
   parseQwenTokenPlan,
@@ -38,7 +38,7 @@ import {
   parseTraePricing,
 } from "@/lib/collectors/adapters/official-pages";
 import { hashContent } from "@/lib/collectors/http-client";
-import { parseHuaweiMaaSApi } from "@/lib/collectors/adapters/api-pricing/rules";
+import { parseHuaweiCurrentOfficial } from "@/lib/collectors/adapters/api-pricing/rules";
 import type { RawCollectionResult } from "@/lib/collectors/types";
 
 function raw(body: string): RawCollectionResult {
@@ -140,120 +140,89 @@ describe("official table adapters", () => {
     const adapter = officialPageAdapters.find(
       (item) => item.id === "minimax-token-plan-official",
     )!;
-    expect(adapter.sourceUrl).toBe(
-      "https://platform.minimax.io/docs/guides/pricing-token-plan.md",
-    );
-    expect(adapter.healthCheck(offers)).toMatchObject({ ok: true });
+    expect(adapter.sourceUrl).toBe("https://www.minimax.io/m-plan");
+    expect(adapter.healthCheck(offers)).toMatchObject({ ok: false });
   });
 
-  it("parses MiniMax official global sources without weakening completeness", async () => {
-    const tokenPlan = `
-|  | **Plus** | **Max** | **Ultra** |
-| --- | --- | --- | --- |
-| **Price** | **\\$22 /month** | **\\$55 /month** | **\\$132 /month** |
-`;
-    const paygo = `
-## Text
+  it("keeps new public M Plan monthly and annual totals separate from hidden Token Plan renewals", () => {
+    const cycle = (cycle_type: number, prices: number[]) =>
+      JSON.stringify({
+        base_resp: { status_code: 0 },
+        cycle_resource_packages: [
+          ...["Go", "Explore", "Build", "Scale"].map((title, i) => ({
+            title,
+            combo_type: 106001 + i,
+            cycle_type,
+            visible: true,
+            can_purchase: true,
+            currency: "",
+            price_data: {
+              price_tag: String(prices[i]),
+              renew_price_tag: String(prices[i]),
+              original_price_tag: "99",
+            },
+          })),
+          { title: "Ultra", visible: false, price_data: { price_tag: "132" } },
+        ],
+      });
+    const month = cycle(1, [22, 55, 132, 200]);
+    const year = cycle(3, [220, 550, 1320, 2000]);
+    const offers = parseMiniMaxMPlan(raw(JSON.stringify({ month, year })));
+    expect(
+      officialPageAdapters
+        .find((item) => item.id === "minimax-token-plan-official")!
+        .healthCheck(offers),
+    ).toMatchObject({ ok: true });
+    expect(offers.map((o) => [o.billingPeriod, o.amountMinor])).toEqual([
+      ["month", 2200],
+      ["month", 5500],
+      ["month", 13200],
+      ["month", 20000],
+      ["year", 22000],
+      ["year", 55000],
+      ["year", 132000],
+      ["year", 200000],
+    ]);
+    expect(
+      parseMiniMaxMPlan(raw(JSON.stringify({ month, year: month }))),
+    ).toEqual([]);
+    expect(
+      parseMiniMaxMPlan(
+        raw(
+          JSON.stringify({
+            month,
+            year: year.replace(
+              '"renew_price_tag":"220"',
+              '"renew_price_tag":"240"',
+            ),
+          }),
+        ),
+      ),
+    ).toEqual([]);
+  });
 
-| **Model** | **Input** | **Output** | **Prompt caching Read** | **Prompt caching Write** |
-| --- | --- | --- | --- | --- |
-| **MiniMax-M2.7** | \\$0.3 / M tokens | \\$1.2 / M tokens | \\$0.06 / M tokens | \\$0.375 / M tokens |
-`;
-
+  it("rejects an incomplete MiniMax global price overview", async () => {
     const paygoAdapter = officialPageAdapters.find(
       (item) => item.id === "minimax-paygo-official",
     )!;
     expect(paygoAdapter.sourceUrl).toBe(
-      "https://platform.minimax.io/docs/guides/pricing-paygo.md",
+      "https://platform.minimax.io/docs/pricing/overview.md",
     );
-    const directPaygo = await paygoAdapter.parse(
-      raw(`<h2>语言模型</h2><table><tr><th>模型</th><th>输入价格元/百万 tokens</th><th>输出价格元/百万 tokens</th><th>缓存读取元/百万 tokens</th><th>缓存写入元/百万 tokens</th></tr>
-      <tr><td>MiniMax-M2.7</td><td>2.1</td><td>8.4</td><td>0.42</td><td>2.625</td></tr></table>`),
-    );
-    const fallbackPaygo = await paygoAdapter.parse({
-      ...raw(paygo),
-      sourceUrl: "https://platform.minimax.io/docs/guides/pricing-paygo.md",
-    });
-    const fallbackTokenPlan = parseMiniMaxTokenPlan({
-      ...raw(tokenPlan),
-      sourceUrl:
-        "https://platform.minimax.io/docs/guides/pricing-token-plan.md",
-    });
-
-    expect(fallbackTokenPlan).toHaveLength(3);
-    expect(fallbackTokenPlan.every((offer) => offer.currency === "USD")).toBe(
-      true,
-    );
-    expect(fallbackPaygo.map((offer) => offer.amountMinor)).toEqual([
-      30, 120, 6, 37.5,
-    ]);
-    expect(fallbackPaygo.map((offer) => offer.priceType)).toEqual([
-      "input",
-      "output",
-      "cached_input",
-      "cache_write",
-    ]);
-    expect(fallbackPaygo.every((offer) => offer.currency === "USD")).toBe(true);
-    expect(
-      fallbackPaygo.every(
-        (offer) =>
-          offer.category === "MiniMax Global" &&
-          !offer.canonicalPlanSlug?.includes("recharge-now"),
-      ),
-    ).toBe(true);
-    expect(directPaygo[0].canonicalPlanSlug).toContain("语言模型");
-    expect(paygoAdapter.healthCheck(fallbackPaygo)).toMatchObject({
+    const incomplete = String.raw`
+## LLM
+| Model | Input $ / M tokens | Output $ / M tokens | Prompt caching Read $ / M tokens |
+| :- | :-: | :-: | :-: |
+| MiniMax-M4 | \$0.80 | \$3.10 | \$0.05 |
+| MiniMax-M3.1-Flash | \$0.15 | \$0.60 | \$0.015 |
+<table>
+<tr><th>Model</th><th>Output Resolution</th><th>Output Video per second</th></tr>
+<tr><td>MiniMax-H3</td><td>768P</td><td>$0.08</td></tr>
+</table>`;
+    expect(await paygoAdapter.parse(raw(incomplete))).toEqual([]);
+    expect(paygoAdapter.healthCheck([])).toMatchObject({
       ok: false,
-      code: "MISSING_PRICE",
+      code: "EMPTY_RESULT",
     });
-    const tokenPlanAdapter = officialPageAdapters.find(
-      (item) => item.id === "minimax-token-plan-official",
-    )!;
-    expect(tokenPlanAdapter.sourceUrl).toBe(
-      "https://platform.minimax.io/docs/guides/pricing-token-plan.md",
-    );
-    expect(tokenPlanAdapter.healthCheck(fallbackTokenPlan)).toMatchObject({
-      ok: true,
-    });
-
-    const completeRows = Array.from(
-      { length: 17 },
-      (_, index) =>
-        `| MiniMax-Test-${index + 1} | \\$0.3 / M tokens | \\$1.2 / M tokens | \\$0.06 / M tokens | \\$0.375 / M tokens |`,
-    ).join("\n");
-    const completePaygo = await paygoAdapter.parse({
-      ...raw(`
-## Text
-
-| Model | Input | Output | Prompt caching Read | Prompt caching Write |
-| --- | --- | --- | --- | --- |
-${completeRows}
-
-## Audio
-
-| Model | Price |
-| --- | --- |
-| Speech-Pro | \\$100 / 1M characters |
-| Image-Pro | \\$0.003 / image |
-| ASR-Pro | \\$0.30 / hour |
-| Video-Pro | \\$0.03 / second |
-`),
-      sourceUrl: "https://platform.minimax.io/docs/guides/pricing-paygo.md",
-    });
-    const speech = completePaygo.find((offer) =>
-      offer.rawPlanName.startsWith("Speech-Pro"),
-    );
-    expect(speech).toMatchObject({
-      amountMinor: 10_000,
-      displayPrice: "$100",
-      unit: "/百万字符",
-    });
-    expect(
-      completePaygo
-        .filter((offer) => /^(?:Image|ASR|Video)-Pro/.test(offer.rawPlanName))
-        .map((offer) => offer.unit),
-    ).toEqual(["/张", "/小时", "/秒"]);
-    expect(paygoAdapter.healthCheck(completePaygo)).toMatchObject({ ok: true });
   });
 
   it("preserves DeepSeek sub-cent API prices", () => {
@@ -657,37 +626,51 @@ ${completeRows}
         '{productId:"legacy",productName:"Lite",salePrice:20,unit:"month"} {productId:"lite-v2",productName:"Lite",salePrice:49,unit:"month",version:"v2"} {productId:"pro-v2",productName:"Pro",salePrice:399,unit:"quarter",version:"v2"} {productId:"max-v2",productName:"Max",salePrice:469,unit:"month",version:"v2"}',
       ),
     );
-    const codebuddy = parseCodeBuddyPricing(
-      raw(
-        'id:"free",title:"体验版"} id:"youth",title:"青春版","monthly":{price:"¥ 39"} id:"standard",title:"标准版","monthly-auto":{price:"¥ 70"} id:"advanced",title:"高级版","monthly-auto":{price:"¥ 140"} id:"flagship",title:"旗舰版","monthly-auto":{price:"¥ 700"}',
-      ),
-    );
-
     expect(glm.map((offer) => offer.amountMinor)).toEqual([4900, 39900, 46900]);
-    expect(codebuddy.map((offer) => offer.amountMinor)).toEqual([
-      0, 3900, 7000, 14000, 70000,
-    ]);
-    const currentCodeBuddy =
-      'id:"free",prices:{monthly:{price:"限时免费"}} id:"youth",prices:{monthly:{price:"￥ 39"}} id:"standard",prices:{"monthly-auto":{price:"￥ 70"}} id:"advanced",prices:{"monthly-auto":{price:"￥ 140"}} id:"flagship",prices:{"monthly-auto":{price:"￥ 700"}}';
-    expect(isCodeBuddyPlanAsset(currentCodeBuddy)).toBe(true);
+  });
+
+  it("reads the CodeBuddy individual renewal table without legacy discounts or youth pricing", () => {
+    const rows = `<table>
+      <tr><th>版本</th><th>体验版</th><th>标准版</th><th>高级版</th><th>旗舰版</th></tr>
+      <tr><td>月付</td><td>免费</td><td>99 元/月</td><td>199 元/月</td><td>999 元/月</td></tr>
+      <tr><td>连续包月（7 折）</td><td>—</td><td>70 元/月</td><td>140 元/月</td><td>700 元/月</td></tr>
+      <tr><td>年付（7 折）</td><td>—</td><td>840 元/年</td><td>1,680 元/年</td><td>8,400 元/年</td></tr>
+      </table><table><tr><td>已开启月付自动续费</td><td>58 元/月</td></tr></table>`;
+    const offers = parseCodeBuddyPricing(raw(rows));
     expect(
-      parseCodeBuddyPricing(raw(currentCodeBuddy)).map(
-        (offer) => offer.amountMinor,
+      offers.map(({ canonicalPlanSlug, amountMinor }) => [
+        canonicalPlanSlug,
+        amountMinor,
+      ]),
+    ).toEqual([
+      ["codebuddy-free-monthly", 0],
+      ["codebuddy-standard-monthly", 7000],
+      ["codebuddy-advanced-monthly", 14000],
+      ["codebuddy-flagship-monthly", 70000],
+    ]);
+    expect(
+      parseCodeBuddyPricing(raw(rows.replace("700 元/月", "700 元/年"))),
+    ).toEqual([]);
+    expect(
+      parseCodeBuddyPricing(
+        raw(rows.replace("<th>旗舰版</th>", "<th>企业版</th>")),
       ),
-    ).toEqual([0, 3900, 7000, 14000, 70000]);
-    expect(isCodeBuddyPlanAsset('id:"flagship",price:"¥198"')).toBe(false);
+    ).toEqual([]);
+    expect(parseCodeBuddyPricing(raw(rows + rows))).toEqual([]);
   });
 
   it("selects the latest compact GLM plan version and uses billed totals", () => {
     const glm = parseGlmCodingPlan(
       raw(
         [
+          'const a="V2",items=[',
           '{type:"lite",unitKey:"month",productId:"lite-v2",salePrice:49,renewAmount:49}',
           '{type:"pro",unitKey:"month",productId:"pro-v2",salePrice:149,renewAmount:149}',
           '{type:"max",unitKey:"month",productId:"max-v2",salePrice:469,renewAmount:469}',
           '{type:"lite",unitKey:"quarter",productId:"lite-quarter-v2",salePrice:132.3,renewAmount:132.3}',
           '{type:"pro",unitKey:"quarter",productId:"pro-quarter-v2",salePrice:402.3,renewAmount:402.3}',
           '{type:"max",unitKey:"quarter",productId:"max-quarter-v2",salePrice:1266.3,renewAmount:1266.3}',
+          '],b="V3",items=[',
           '{type:"lite",unitKey:"month",productId:"lite-v3",salePrice:118,renewAmount:118}',
           '{type:"pro",unitKey:"month",productId:"pro-v3",salePrice:538,renewAmount:538}',
           '{type:"max",unitKey:"month",productId:"max-v3",salePrice:1078,renewAmount:1078}',
@@ -697,6 +680,7 @@ ${completeRows}
           '{type:"lite",unitKey:"year",productId:"lite-year-v3",salePrice:82.6,renewAmount:991.2}',
           '{type:"pro",unitKey:"year",productId:"pro-year-v3",salePrice:376.6,renewAmount:4519.2}',
           '{type:"max",unitKey:"year",productId:"max-year-v3",salePrice:754.6,renewAmount:9055.2}',
+          "];",
         ].join(","),
       ),
     );
@@ -717,7 +701,7 @@ ${completeRows}
       "year",
     ]);
     expect(
-      glm.every((offer) => offer.parserVersion === "glm-coding-plan-v7"),
+      glm.every((offer) => offer.parserVersion === "glm-coding-plan-v9"),
     ).toBe(true);
   });
 
@@ -739,7 +723,7 @@ ${completeRows}
     ]);
   });
 
-  it("continues after a failed GLM chunk candidate", async () => {
+  it("loads remaining GLM candidates but rejects an unverified route dependency", async () => {
     const complete = raw(
       [
         '{type:"lite",unitKey:"month",productId:"lite-month",salePrice:118,renewAmount:118}',
@@ -760,114 +744,380 @@ ${completeRows}
 
     await expect(
       findCompleteGlmCodingPlanChunk(["first.js", "second.js"], loadChunk),
-    ).resolves.toBe(complete);
+    ).resolves.toBeNull();
     expect(loadChunk).toHaveBeenNthCalledWith(1, "first.js");
     expect(loadChunk).toHaveBeenNthCalledWith(2, "second.js");
   });
 
-  it("requires Huawei MaaS's current model and price-type baseline", () => {
-    const sample = parseGlmCodingPlan(
-      raw(
-        '{type:"lite",unitKey:"month",productId:"lite",salePrice:118,renewAmount:118}',
-      ),
-    )[0]!;
-    const modelNames = [
-      "openPangu-2.0-Pro",
-      "openPangu-2.0-Flash",
-      "GLM-5.2",
-      "GLM-5.1",
-      "Kimi-K2.6",
-      "DeepSeek-V4-Pro",
-      "DeepSeek-V4-Flash",
-      "Qwen3-30B-A3B",
-      "Qwen3-32B",
-    ];
-    const priceTypes = ["cached_input", "input", "output"] as const;
-    const baseline = Array.from({ length: 27 }, (_, index) => ({
-      ...sample,
-      canonicalPlanSlug: `huawei-model-${index}`,
-      rawPlanName: `${modelNames[index % modelNames.length]} · Price ${index}`,
-      modelName: modelNames[index % modelNames.length],
-      priceType: priceTypes[index % priceTypes.length],
-    }));
-    const adapter = officialPageAdapters.find(
-      (candidate) => candidate.id === "huawei-maas-pricing-official",
-    );
-
-    expect(adapter).toBeDefined();
-    expect(adapter!.healthCheck(baseline)).toMatchObject({ ok: true });
-    expect(adapter!.healthCheck(baseline.slice(0, -1))).toMatchObject({
-      ok: false,
-      code: "MISSING_PRICE",
-    });
+  it("resolves the Coding Plan numeric dependencies using JS hashes rather than CSS hashes", () => {
+    const runtime =
+      'n.u=function(e){return"js/"+({2338:"ClaudeCode",999:"unrelated"}[e]||e)+"."+{2338:"e8038688",3323:"da514124",999:"ffffffff"}[e]+".js"},n.miniCssF=function(e){return"css/"+({2338:"ClaudeCode"}[e]||e)+"."+{2338:"64b6deed"}[e]+".css"},';
+    const app =
+      'path:"/glm-coding",component:()=>Promise.all([n.e(3323),n.e(2338)]).then(n.bind(n,46905)),meta:{}';
+    expect(glmCodingPlanPriceChunkPaths(runtime, app)).toEqual([
+      "ClaudeCode.e8038688.js",
+      "3323.da514124.js",
+    ]);
     expect(
-      adapter!.healthCheck(
-        baseline.map((offer) => ({ ...offer, priceType: "input" })),
+      glmCodingPlanPriceChunkPaths(
+        runtime.replace('3323:"da514124"', '3323:"../bad"'),
+        app,
       ),
-    ).toMatchObject({ ok: false, code: "STRUCTURE_CHANGED" });
-    expect(
-      adapter!.healthCheck(
-        baseline.map((offer) => ({ ...offer, modelName: "GLM-5.2" })),
-      ),
-    ).toMatchObject({
-      ok: false,
-      code: "STRUCTURE_CHANGED",
-      details: { missingModels: expect.any(Array) },
-    });
+    ).toEqual(["ClaudeCode.e8038688.js"]);
   });
 
-  it("accepts the current Huawei MaaS public pricing table", () => {
-    const current = parseHuaweiMaaSApi(
-      raw(`<table>
-        <tr><th rowspan="2">模型名称</th><th rowspan="2">单次请求的Token数</th><th colspan="3">单价（元/百万Tokens）</th></tr>
-        <tr><th>输入（缓存命中）</th><th>输入</th><th>输出</th></tr>
-        <tr><td rowspan="2">openPangu-2.0-Pro</td><td>0≤Token&lt;32K</td><td>0.8</td><td>3.2</td><td>14.5</td></tr>
-        <tr><td>Token≥32K</td><td>1.2</td><td>4.8</td><td>17.6</td></tr>
-        <tr><td>openPangu-2.0-Flash</td><td>-</td><td>0.2</td><td>0.8</td><td>1.6</td></tr>
-        <tr><td>GLM-5.2</td><td>-</td><td>-</td><td>8</td><td>28</td></tr>
-        <tr><td rowspan="2">GLM-5.1</td><td>0≤Token&lt;32K</td><td>-</td><td>6</td><td>24</td></tr>
-        <tr><td>Token≥32K</td><td>-</td><td>8</td><td>28</td></tr>
-        <tr><td>Kimi-K2.6</td><td>-</td><td>-</td><td>6.5</td><td>27</td></tr>
-        <tr><td>DeepSeek-V4-Pro</td><td>-</td><td>-</td><td>12</td><td>24</td></tr>
-        <tr><td>DeepSeek-V4-Flash</td><td>-</td><td>-</td><td>1</td><td>2</td></tr>
-        <tr><td>Qwen3-30B-A3B</td><td>-</td><td>-</td><td>0.75</td><td>思考模式：7.5 非思考模式：3</td></tr>
-        <tr><td>Qwen3-32B</td><td>-</td><td>-</td><td>2</td><td>思考模式：20 非思考模式：8</td></tr>
-      </table>`),
-    );
+  it("does not fill a truncated new GLM version from old version prices", () => {
+    const body =
+      'const a="V2",items=[{type:"lite",unitKey:"month",productId:"old",salePrice:49,renewAmount:49}],b="V3",items=[{type:"pro",unitKey:"month",productId:"new",salePrice:538,renewAmount:538}]';
+    const offers = parseGlmCodingPlan(raw(body));
+    expect(offers.map((offer) => offer.canonicalPlanSlug)).toEqual([
+      "glm-coding-pro-month",
+    ]);
     const adapter = officialPageAdapters.find(
-      (candidate) => candidate.id === "huawei-maas-pricing-official",
-    );
+      (candidate) => candidate.id === "glm-coding-plan-official",
+    )!;
+    expect(adapter.healthCheck(offers).ok).toBe(false);
+    for (const fields of [
+      "salePrice:82.6",
+      "salePrice:82.6,renewAmount:NaN",
+      "salePrice:82.6,renewAmount:-991.2",
+      "salePrice:82.6,renewAmount:1e9",
+    ]) {
+      expect(
+        parseGlmCodingPlan(
+          raw(`{type:"lite",unitKey:"year",productId:"year",${fields}}`),
+        ),
+      ).toEqual([]);
+    }
+  });
 
-    expect(current).toHaveLength(27);
-    expect(current).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          modelName: "Qwen3-30B-A3B",
-          priceType: "output",
-          amountMinor: 750,
-          priceTier: expect.stringContaining("思考模式"),
-        }),
-        expect.objectContaining({
-          modelName: "Qwen3-32B",
-          priceType: "output",
-          amountMinor: 2000,
-          priceTier: expect.stringContaining("思考模式"),
-        }),
-        expect.objectContaining({
-          modelName: "Qwen3-30B-A3B",
-          priceType: "output",
-          amountMinor: 300,
-          priceTier: expect.stringContaining("非思考模式"),
-        }),
-        expect.objectContaining({
-          modelName: "Qwen3-32B",
-          priceType: "output",
-          amountMinor: 800,
-          priceTier: expect.stringContaining("非思考模式"),
-        }),
-      ]),
+  it("selects GLM's highest numeric version independently of declaration order", () => {
+    const block = (version: number, price: number, count = 9) =>
+      `v${version}="V${version}",items=[${["lite", "pro", "max"]
+        .flatMap((plan) =>
+          ["month", "quarter", "year"].map(
+            (period) =>
+              `{type:"${plan}",unitKey:"${period}",productId:"v${version}-${plan}-${period}",salePrice:${price},renewAmount:${price}}`,
+          ),
+        )
+        .slice(0, count)
+        .join(",")}]`;
+    const adapter = officialPageAdapters.find(
+      (candidate) => candidate.id === "glm-coding-plan-official",
+    )!;
+    for (const body of [
+      `const ${block(2, 49)},${block(3, 118)};`,
+      `const ${block(3, 118)},${block(2, 49)};`,
+      `const ${block(10, 118)},${block(3, 49)};`,
+    ]) {
+      const offers = parseGlmCodingPlan(raw(body));
+      expect(offers).toHaveLength(9);
+      expect(offers.every((offer) => offer.amountMinor === 11800)).toBe(true);
+      expect(adapter.healthCheck(offers).ok).toBe(true);
+    }
+    const incompleteLatest = parseGlmCodingPlan(
+      raw(`const ${block(3, 118, 8)},${block(2, 49)};`),
     );
-    expect(adapter?.healthCheck(current)).toMatchObject({ ok: true });
+    expect(incompleteLatest).toHaveLength(8);
+    expect(adapter.healthCheck(incompleteLatest).ok).toBe(false);
+  });
+
+  it("selects the highest GLM version across all route chunks and rejects ambiguous or incomplete current prices", async () => {
+    const block = (version: number, price: number, count = 9) =>
+      raw(
+        `const v="V${version}",items=[${["lite", "pro", "max"]
+          .flatMap((plan) =>
+            ["month", "quarter", "year"].map(
+              (period) =>
+                `{type:"${plan}",unitKey:"${period}",productId:"${plan}-${period}",salePrice:${price},renewAmount:${price}}`,
+            ),
+          )
+          .slice(0, count)
+          .join(",")}];`,
+      );
+    const old = block(2, 49);
+    const current = block(3, 118);
+    for (const candidates of [
+      [old, current],
+      [current, old],
+    ]) {
+      const loader = vi
+        .fn<(path: string) => Promise<RawCollectionResult>>()
+        .mockResolvedValueOnce(candidates[0])
+        .mockResolvedValueOnce(candidates[1]);
+      expect(
+        await findCompleteGlmCodingPlanChunk(
+          ["ClaudeCode.js", "3323.js"],
+          loader,
+        ),
+      ).toBe(current);
+      expect(loader).toHaveBeenCalledTimes(2);
+    }
+    for (const newer of [
+      block(3, 118, 8),
+      block(3, 118, 0),
+      raw('const v="V3", config={prices:[]};'),
+      raw('const v="V3", config={"prices": /* no quotes published */ []};'),
+    ]) {
+      const loader = vi
+        .fn<(path: string) => Promise<RawCollectionResult>>()
+        .mockResolvedValueOnce(old)
+        .mockResolvedValueOnce(newer);
+      expect(
+        await findCompleteGlmCodingPlanChunk(["old.js", "new.js"], loader),
+      ).toBeNull();
+      const sameVersion = vi
+        .fn<(path: string) => Promise<RawCollectionResult>>()
+        .mockResolvedValueOnce(current)
+        .mockResolvedValueOnce(newer);
+      expect(
+        await findCompleteGlmCodingPlanChunk(
+          ["full.js", "partial.js"],
+          sameVersion,
+        ),
+      ).toBeNull();
+    }
+    const conflicting = vi
+      .fn<(path: string) => Promise<RawCollectionResult>>()
+      .mockResolvedValueOnce(current)
+      .mockResolvedValueOnce(block(3, 99));
+    expect(
+      await findCompleteGlmCodingPlanChunk(["a.js", "b.js"], conflicting),
+    ).toBeNull();
+    const identical = vi
+      .fn<(path: string) => Promise<RawCollectionResult>>()
+      .mockResolvedValue(current);
+    expect(
+      await findCompleteGlmCodingPlanChunk(["a.js", "b.js"], identical),
+    ).toBe(current);
+    const uiConfiguration = raw(
+      'const u="V4",h=Object.freeze({pro:{productName:"标准版",desc:"prices=[]"}}); /* prices=[] */',
+    );
+    const withUi = vi
+      .fn<(path: string) => Promise<RawCollectionResult>>()
+      .mockResolvedValueOnce(uiConfiguration)
+      .mockResolvedValueOnce(current);
+    expect(
+      await findCompleteGlmCodingPlanChunk(
+        ["ClaudeCode.js", "shared.js"],
+        withUi,
+      ),
+    ).toBe(current);
+  });
+
+  it("rejects conflicting highest-version GLM declarations and duplicate plan prices within a chunk", () => {
+    const products = (price: number) =>
+      ["lite", "pro", "max"]
+        .flatMap((plan) =>
+          ["month", "quarter", "year"].map(
+            (period) =>
+              `{type:"${plan}",unitKey:"${period}",productId:"${plan}-${period}",salePrice:${price},renewAmount:${price}}`,
+          ),
+        )
+        .join(",");
+    const first = `const a="V3",items=[${products(118)}]`;
+    const same = `,b="V3",items=[${products(118)}];`;
+    const conflicting = `,b="V3",items=[${products(49)}];`;
+    expect(parseGlmCodingPlan(raw(first + same))).toHaveLength(9);
+    expect(() => parseGlmCodingPlan(raw(first + conflicting))).toThrow(
+      /Conflicting/,
+    );
+    expect(() => parseGlmCodingPlan(raw(`${first},b="V3",items=[];`))).toThrow(
+      /incomplete/,
+    );
+    expect(() =>
+      parseGlmCodingPlan(
+        raw(
+          `const a="V3",items=[${products(118)},{type:"lite",unitKey:"month",productId:"duplicate",salePrice:49,renewAmount:49}];`,
+        ),
+      ),
+    ).toThrow(/Conflicting/);
+  });
+
+  it("validates GLM decimal amounts before creating any display string", () => {
+    for (const period of ["month", "quarter", "year"]) {
+      const payload = (price: string) =>
+        raw(
+          `{type:"lite",unitKey:"${period}",productId:"plan",salePrice:${price},renewAmount:${price}}`,
+        );
+      for (const invalid of [
+        "0",
+        "0.0000006",
+        "0.000001",
+        "0.001",
+        "100000.001",
+        "1000000",
+        "1e9",
+        "NaN",
+        "-118",
+      ]) {
+        expect(parseGlmCodingPlan(payload(invalid))).toEqual([]);
+      }
+      for (const [valid, amountMinor] of [
+        ["0.01", 1],
+        ["118.25", 11825],
+        ["100000", 10000000],
+      ] as const) {
+        expect(parseGlmCodingPlan(payload(valid))).toMatchObject([
+          { amountMinor },
+        ]);
+      }
+    }
+    expect(
+      parseGlmCodingPlan(
+        raw(
+          '{productId:"old",productName:"Lite",salePrice:0.0000006,unit:"month",version:"v2"}',
+        ),
+      ),
+    ).toEqual([]);
+    expect(parseGlmCodingPlan(raw("Lite\n￥0.0000006/月"))).toEqual([]);
+    const rendered = parseGlmCodingPlan(
+      raw("Lite\n￥118/月\n下个季度续费金额：￥0.0000006"),
+    );
+    expect(rendered).toHaveLength(1);
+    expect(rendered[0].amountMinor).toBe(11800);
+  });
+
+  it("rejects newly added GLM compact plan types and billing periods", () => {
+    const products = ["lite", "pro", "max"]
+      .flatMap((plan) =>
+        ["month", "quarter", "year"].map(
+          (period) =>
+            `{type:"${plan}",unitKey:"${period}",productId:"${plan}-${period}",salePrice:118,renewAmount:118}`,
+        ),
+      )
+      .join(",");
+    for (const [plan, period] of [
+      ["ultra", "month"],
+      ["lite", "week"],
+      ["enterprise", "year"],
+      ["lite", "one_time"],
+    ]) {
+      expect(() =>
+        parseGlmCodingPlan(
+          raw(
+            `const a="V3",items=[${products},{type:"${plan}",unitKey:"${period}",productId:"new",salePrice:199,renewAmount:199}];`,
+          ),
+        ),
+      ).toThrow(/unverified plan or billing period/);
+      for (const extra of [
+        `{productId:"new",type:"${plan}",unitKey:"${period}",salePrice:199,renewAmount:199}`,
+        `{notes:{label:"details",values:[1,2]},unitKey:"${period}",productId:"new",type:"${plan}",salePrice:199,renewAmount:199}`,
+        `{"productId":"new","unitKey":"${period}","type":"${plan}","salePrice":199,"renewAmount":199}`,
+      ]) {
+        expect(() =>
+          parseGlmCodingPlan(raw(`const a="V3",items=[${products},${extra}];`)),
+        ).toThrow(/unverified plan or billing period/);
+      }
+    }
+  });
+
+  it("reads reordered nested GLM quote objects without reading comment, regex, or string decoys", () => {
+    const record =
+      '{notes:{a:1,b:[1,2]},productId:"real",renewAmount:118.25,type:"pro",salePrice:118.25,unitKey:"quarter"}';
+    const body = `/* {productId:"fake",type:"ultra",unitKey:"week",salePrice:1} */
+      const description='{productId:"fake",type:"ultra",unitKey:"week",salePrice:1}';
+      const pattern=/[{](productId|unitKey):[}]/g;
+      const a="V3",items=[${record}];`;
+    expect(parseGlmCodingPlan(raw(body))).toMatchObject([
+      { canonicalPlanSlug: "glm-coding-pro-quarter", amountMinor: 11825 },
+    ]);
+    expect(
+      parseGlmCodingPlan(
+        raw(
+          '{productId:"real",type:"lite",unitKey:"month",salePrice:118/2,renewAmount:118}',
+        ),
+      ),
+    ).toEqual([]);
+    expect(
+      parseGlmCodingPlan(
+        raw(
+          '{productId:"real",type:"lite",unitKey:"month",salePrice:118+2,renewAmount:118}',
+        ),
+      ),
+    ).toEqual([]);
+  });
+
+  it("ignores fake GLM version declarations in comments, strings, templates and regex literals", async () => {
+    const products = (price: number) =>
+      ["lite", "pro", "max"]
+        .flatMap((plan) =>
+          ["month", "quarter", "year"].map(
+            (period) =>
+              `{productId:"${plan}-${period}",type:"${plan}",unitKey:"${period}",salePrice:${price},renewAmount:${price}}`,
+          ),
+        )
+        .join(",");
+    const decoy = `,x="V4",items=[${products(49)}]`;
+    const actual = `const a="V3",items=[${products(118)}];`;
+    const escapedRegex = decoy.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    for (const body of [
+      `/*${decoy}*/${actual}`,
+      `${actual}/*${decoy}*/`,
+      `const description=${JSON.stringify(decoy)};${actual}`,
+      `const description=\`${decoy}\`;${actual}`,
+      `const pattern=/${escapedRegex}/g;${actual}`,
+      `function unused(a=0,x="V4",items=[]){return items;} ${actual}`,
+    ]) {
+      const offers = parseGlmCodingPlan(raw(body));
+      expect(offers).toHaveLength(9);
+      expect(offers.every((offer) => offer.amountMinor === 11800)).toBe(true);
+      const loader = vi
+        .fn<(path: string) => Promise<RawCollectionResult>>()
+        .mockResolvedValue(raw(body));
+      expect(
+        await findCompleteGlmCodingPlanChunk(["current.js"], loader),
+      ).not.toBeNull();
+    }
+  });
+
+  it("checks the December Huawei MaaS rate table without reviving retired models or inventing a cache price", () => {
+    const rows = [
+      ["openPangu-2.0-Pro", "否", "0≤Token<32K", "-", "0.8", "3.2", "14.5"],
+      ["openPangu-2.0-Flash", "否", "-", "-", "0.2", "0.8", "1.6"],
+      ["openPangu-2.1-Pro", "否", "-", "-", "0.016", "0.8", "3.2"],
+      ["GLM-5.4", "否", "-", "-", "2", "8", "28"],
+      ["GLM-5.3", "否", "-", "-", "2", "8", "28"],
+      ["GLM-5.2-Arkts-Spark", "否", "-", "-", "2.4", "9.6", "33.6"],
+      ["GLM-5.2", "是", "-", "时段1", "-", "8", "28"],
+      ["GLM-5.2", "是", "-", "时段2", "-", "5.6", "19.6"],
+      ["DeepSeek-V4.1-Flash-1017", "是", "-", "时段1", "0.04", "2", "8"],
+      ["DeepSeek-V4.1-Flash-1017", "是", "-", "时段2", "0.02", "1", "4"],
+    ].map(
+      (cells) =>
+        `<tr>${cells.map((cell) => `<td>${cell.replace("<", "&lt;")}</td>`).join("")}</tr>`,
+    );
+    const html = (body = rows.join("")) => `<table>
+       <tr><th rowspan="2">模型名称</th><th rowspan="2">是否支持忙闲时</th><th rowspan="2">单次请求的Token数</th><th rowspan="2">时段</th><th colspan="3">单价（元/百万Tokens）</th></tr>
+       <tr><th>输入（缓存命中）</th><th>输入</th><th>输出</th></tr>${body}</table>`;
+    const offers = parseHuaweiCurrentOfficial(raw(html()));
+    expect(offers).toHaveLength(22);
+    expect(offers.some((o) => o.modelName?.startsWith("openPangu-2.0"))).toBe(
+      false,
+    );
+    expect(
+      offers.filter(
+        (o) => o.modelName === "GLM-5.2" && o.priceType === "cached_input",
+      ),
+    ).toEqual([]);
+    expect(
+      offers.find(
+        (o) =>
+          o.modelName === "DeepSeek-V4.1-Flash-1017" &&
+          o.priceType === "cached_input" &&
+          o.priceTier === "是 · 时段1",
+      )?.amountMinor,
+    ).toBe(4);
+    expect(
+      parseHuaweiCurrentOfficial(raw(html(rows.slice(0, -1).join("")))),
+    ).toEqual([]);
+    expect(parseHuaweiCurrentOfficial(raw(html() + html()))).toEqual([]);
+    expect(
+      parseHuaweiCurrentOfficial(raw(html().replace("0.04", "4e-2"))),
+    ).toEqual([]);
+    expect(
+      parseHuaweiCurrentOfficial(raw(html().replace("时段2", "时段3"))),
+    ).toEqual([]);
   });
 
   it("parses GLM monthly and quarterly prices from the rendered fallback", () => {
@@ -926,7 +1176,7 @@ Max
       "month",
     ]);
     expect(
-      glm.every((offer) => offer.parserVersion === "glm-coding-plan-v7"),
+      glm.every((offer) => offer.parserVersion === "glm-coding-plan-v9"),
     ).toBe(true);
     expect(officialPageHealthCheck(glm, 9)).toMatchObject({
       ok: false,

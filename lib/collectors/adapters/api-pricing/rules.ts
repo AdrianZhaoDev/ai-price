@@ -16,6 +16,7 @@ import {
   compactLabel,
   dedupeOffers,
   firstNumberFrom,
+  markdownTables,
   normalizeTokenUnit,
   numberFrom,
   officialTables,
@@ -153,6 +154,105 @@ export function parseQwenApi(raw: RawCollectionResult): NormalizedOffer[] {
     }
   }
   return dedupeOffers(offers);
+}
+
+export const BAIDU_API_SOURCE =
+  "https://cloud.baidu.com/doc/qianfan/s/wmh4sv6ya";
+export const BAIDU_API_VERSION = "baidu-api-v5";
+
+export function parseBaiduQianfanOfficial(
+  raw: RawCollectionResult,
+): NormalizedOffer[] {
+  const quotes = new Map<string, NormalizedOffer>();
+  const modelOrder = modelOrderer();
+  const expected = new Map(
+    Object.entries({
+      "ERNIE-5.5-Flash-Preview": 6,
+      "ERNIE-Light-DT-1.0": 3,
+      "ERNIE-5.1": 4,
+      "DeepSeek-V4.1-Flash-1017": 6,
+      "DeepSeek-V4.1-Flash": 6,
+      "DeepSeek-V4-Pro-0813": 6,
+      "DeepSeek-V4-Pro": 3,
+      "MiniMax-M4": 3,
+      "GLM-5.4": 3,
+      "GLM-5.3-Flash": 3,
+      "GLM-5.3": 3,
+      "GLM-5.2-Fast": 3,
+      "GLM-5.2": 3,
+      "Qwen3.5-397B-A17B": 4,
+      "Qwen3.5-122B-A10B": 4,
+      "Qwen3.5-27B": 4,
+      "Qwen3.5-35B-A3B": 4,
+    }),
+  );
+  for (const { rows } of officialTables(raw.body)) {
+    const header = rows[0] ?? [];
+    if (!header.some((label) => label.startsWith("批量推理"))) continue;
+    const pos = ["版本名称", "服务内容", "子项", "在线推理", "单位"].map(
+      (label) => header.indexOf(label),
+    );
+    if (pos.some((index) => index < 0)) continue;
+    for (const row of rows.slice(1)) {
+      const [version, service, item, charge, unit] = pos.map(
+        (index) => row[index] ?? "",
+      );
+      // The lifecycle register supersedes Kimi-K2.6's stale table entry. The
+      // SVG alias has a published rate but no verified public API model ID.
+      if (
+        /^Kimi-K2\.6(?:（即将下线）)?$/.test(version) ||
+        version === "Unlimited-SVG"
+      )
+        continue;
+      const modelName =
+        version === "DeepSeek-V4-Pro）" ? "DeepSeek-V4-Pro" : version;
+      const priceType = priceTypeFrom(item);
+      const field = charge.match(
+        /^(?:活动价[:：]\s*\d+(?:\.\d+)?\s*原价[:：]\s*)?(\d{1,5}(?:\.\d{1,6})?)$/,
+      )?.[1];
+      if (
+        !expected.has(modelName) ||
+        !field ||
+        !/^元\s*\/\s*百万\s*tokens$/i.test(unit) ||
+        !/^(?:cached_input|input|output)$/.test(priceType)
+      )
+        return [];
+      const tier = [
+        service.replace(/^推理服务\s*/, ""),
+        item.match(/（(.+)）$/)?.[1] ?? "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const offer = apiOffer({
+        raw,
+        providerSlug: "ernie-api",
+        parserVersion: BAIDU_API_VERSION,
+        modelName,
+        modelOrder: modelOrder(modelName),
+        priceLabel:
+          priceType === "cached_input"
+            ? "命中缓存"
+            : priceType === "input"
+              ? "输入"
+              : "输出",
+        priceType,
+        value: Number(field),
+        tier,
+        category: "在线推理",
+      });
+      const k = offer.canonicalPlanSlug!;
+      const previous = quotes.get(k);
+      if (previous && previous.amountMinor !== offer.amountMinor) return [];
+      quotes.set(k, offer);
+    }
+  }
+  const verified = [...quotes.values()];
+  const byModel = new Map<string, number>();
+  for (const offer of verified)
+    byModel.set(offer.modelName!, (byModel.get(offer.modelName!) ?? 0) + 1);
+  return [...expected].every(([model, count]) => byModel.get(model) === count)
+    ? verified
+    : [];
 }
 
 export function parseBaiduApi(raw: RawCollectionResult): NormalizedOffer[] {
@@ -337,6 +437,196 @@ export function parseHunyuanApi(raw: RawCollectionResult): NormalizedOffer[] {
   return dedupeOffers(offers);
 }
 
+export const MINIMAX_API_SOURCE =
+  "https://platform.minimax.io/docs/pricing/overview.md";
+export const MINIMAX_API_VERSION = "minimax-api-v9";
+
+export function parseMiniMaxOverview(
+  raw: RawCollectionResult,
+): NormalizedOffer[] {
+  const body = normalizeMiniMaxMarkdown(raw.body)
+    .replace(/^(?:>\s*)+/gm, "")
+    .replace(/\|\s*:-:?\s*(?=\|)/g, "| --- ");
+  const tables = [...markdownTables(body), ...officialTables(raw.body)];
+  const offers: NormalizedOffer[] = [];
+  const order = modelOrderer();
+  for (const { rows, context } of tables) {
+    const headers = rows[0] ?? [];
+    const modelIndex = headers.findIndex((label) =>
+      /^(?:model(?: \/ api)?|api|server tool)$/i.test(label),
+    );
+    if (modelIndex < 0) continue;
+    const explicitPriceColumns = headers.flatMap((label, index) => {
+      if (index === modelIndex) return [];
+      if (!/(?:\$|\bprice\b|\bper (?:second|image)\b)/i.test(label)) return [];
+      return [{ label, index }];
+    });
+    for (const row of rows.slice(1)) {
+      const rawModel = row[modelIndex] ?? "";
+      const overrideModel = headers.indexOf("Model");
+      const modelCell =
+        overrideModel >= 0 ? (row[overrideModel] ?? "") : rawModel;
+      if (
+        !modelCell ||
+        /Provider:\s*[\w-]+/i.test(modelCell) ||
+        /About Music Models/.test(context)
+      )
+        continue;
+      const modelName =
+        modelCell.match(
+          /MiniMax-[A-Za-z0-9._-]+|speech-[0-9][A-Za-z0-9._-]+/i,
+        )?.[0] ??
+        (modelCell === "web\\search"
+          ? "web_search"
+          : modelCell.replace(/\\_/g, "_"));
+      const video =
+        headers.includes("Output Resolution") || headers.includes("Spec");
+      const qualifiers = [
+        context.includes("[tab] Standard")
+          ? "Standard"
+          : context.includes("[tab] Priority")
+            ? "Priority"
+            : "",
+        modelCell
+          .match(/(?:≤|>)\s*512k input tokens/)?.[0]
+          .replace("≤", "At most")
+          .replace(">", "Above") ?? "",
+        ...(video
+          ? ["Output Resolution", "Task Type", "Spec"].map(
+              (label) => row[headers.indexOf(label)] ?? "",
+            )
+          : []),
+        overrideModel >= 0 && headers[modelIndex] === "API" ? rawModel : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      for (const { label, index } of explicitPriceColumns) {
+        const cell = (row[index] ?? "")
+          .replace(/\\\$/g, "$")
+          .replace(/\*/g, "")
+          .trim();
+        const amount = cell.match(
+          /^\$(\d{1,5}(?:\.\d{1,6})?)(?=\s|\/|\\|$)/,
+        )?.[1];
+        if (!amount) continue;
+        const { unit, multiplier } = normalizeTokenUnit(
+          `${label} ${cell}`.replace(
+            /(?:\/|per)\s*m\s+tokens?/gi,
+            "/ million tokens",
+          ),
+        );
+        if (
+          ![
+            "/百万 tokens",
+            "/百万字符",
+            "/小时",
+            "/秒",
+            "/张",
+            "/次",
+            "/个声音",
+            "/首",
+            "/条",
+          ].includes(unit) &&
+          !unit.startsWith("/条（")
+        )
+          continue;
+        const canRank =
+          /^MiniMax-M(?:4|3(?:\.1-Flash)?)$/i.test(modelName) &&
+          unit === "/百万 tokens";
+        offers.push(
+          apiOffer({
+            raw,
+            providerSlug: "minimax-api",
+            parserVersion: MINIMAX_API_VERSION,
+            modelName,
+            modelOrder: order(modelName),
+            priceLabel: label,
+            priceType: canRank ? priceTypeFrom(label) : "other",
+            value: Number(amount),
+            unit,
+            multiplier,
+            currency: "USD",
+            region: "全球",
+            category: "MiniMax Global",
+            tier: [qualifiers, unit.startsWith("/条（") ? unit : ""]
+              .filter(Boolean)
+              .join(" · "),
+            rankingEligible: canRank,
+          }),
+        );
+      }
+    }
+  }
+  const ids = new Map<string, NormalizedOffer>();
+  for (const offer of offers) {
+    const key = offer.canonicalPlanSlug!;
+    const old = ids.get(key);
+    if (
+      old &&
+      (old.amountMinor !== offer.amountMinor || old.unit !== offer.unit)
+    )
+      return [];
+    ids.set(key, offer);
+  }
+  const results = [...ids.values()];
+  const counts = new Map<string, number>();
+  for (const offer of results)
+    counts.set(offer.modelName!, (counts.get(offer.modelName!) ?? 0) + 1);
+  const expected = {
+    "MiniMax-M4": 3,
+    "MiniMax-M3.1-Flash": 3,
+    "MiniMax-M3": 12,
+    "MiniMax-H3-Regeneration": 3,
+    "MiniMax-H3-Context-IR": 2,
+    "MiniMax-Hailuo-2.3-Fast": 3,
+    "MiniMax-Hailuo-2.3": 3,
+    "MiniMax-Hailuo-02": 5,
+    "MiniMax-H3-Image": 3,
+    "MiniMax-H3-Image-Highspeed": 3,
+    "H3-Image-Context-IR": 1,
+    "image-01 image-01-live": 1,
+    "Speech Recognition": 1,
+    "speech-2.8-hd": 2,
+    "speech-2.8-turbo": 2,
+    "Voice Design": 1,
+    "Rapid Voice Cloning": 1,
+    "speech-2.6-turbo": 1,
+    "speech-2.6-hd": 1,
+    "API-vlm": 1,
+    web_search: 1,
+    "MiniMax-H3": 6,
+    "MiniMax-H3-Highspeed": 6,
+    "MiniMax-H3-Lite": 6,
+  };
+  if (
+    Object.entries(expected).some(
+      ([model, count]) => counts.get(model) !== count,
+    )
+  )
+    return [];
+  const verifiedText = results.filter((x) => x.rankingEligible);
+  const current = ["MiniMax-M4", "MiniMax-M3.1-Flash"];
+  if (
+    !current.every((model) =>
+      ["input", "output", "cached_input"].every((type) =>
+        verifiedText.some(
+          (x) => x.modelName === model && x.priceType === type && !x.priceTier,
+        ),
+      ),
+    ) ||
+    verifiedText.filter((x) => x.modelName === "MiniMax-M3").length !== 12
+  )
+    return [];
+  if (
+    results.length !== 71 ||
+    !["/秒", "/张", "/百万字符", "/小时", "/次"].every((unit) =>
+      results.some((x) => !x.rankingEligible && x.unit === unit),
+    )
+  )
+    return [];
+  return results;
+}
+
 export function parseMiniMaxApi(raw: RawCollectionResult): NormalizedOffer[] {
   const orderFor = modelOrderer();
   const offers: NormalizedOffer[] = [];
@@ -414,31 +704,54 @@ export function parseMiniMaxApi(raw: RawCollectionResult): NormalizedOffer[] {
   return dedupeOffers(offers);
 }
 
+export const KIMI_API_SOURCE = "https://platform.kimi.com/";
+export const KIMI_API_VERSION = "kimi-api-v5";
+
 export function parseKimiApi(raw: RawCollectionResult): NormalizedOffer[] {
-  const matches = [
-    ...raw.body.matchAll(
-      /\["([^"]+)",\s*"([^"]*tokens[^"]*)",\s*"¥([\d.]+)",\s*"¥([\d.]+)",\s*"¥([\d.]+)"/gi,
-    ),
-  ];
-  return matches.flatMap((match, modelOrder) => {
-    const modelName = match[1];
-    return [
-      ["缓存命中输入", "cached_input", Number(match[3])],
-      ["缓存未命中输入", "input", Number(match[4])],
-      ["输出", "output", Number(match[5])],
-    ].map(([priceLabel, priceType, value]) =>
-      apiOffer({
-        raw,
-        providerSlug: "kimi-api",
-        parserVersion: "kimi-api-v4",
-        modelName,
-        modelOrder,
-        priceLabel: String(priceLabel),
-        priceType: priceType as "cached_input" | "input" | "output",
-        value: Number(value),
-      }),
-    );
-  });
+  const $ = load(raw.body);
+  const expected = new Map([
+    ["K3", "kimi-k3"],
+    ["K3.1 Pro", "kimi-k3.1-pro"],
+    ["K3.1 Pro Highspeed", "kimi-k3.1-pro-highspeed"],
+  ]);
+  const fields = [
+    ["缓存命中", "缓存命中输入", "cached_input"],
+    ["输入", "缓存未命中输入", "input"],
+    ["输出", "输出", "output"],
+    ["缓存写入", "缓存写入（首页默认 TTL）", "cache_write"],
+  ] as const;
+  const cards = $(".latest-models-link").toArray();
+  const offers: NormalizedOffer[] = [];
+  const seen = new Set<string>();
+  for (const [modelOrder, card] of cards.entries()) {
+    const model = expected.get($(card).find("h3").text().trim());
+    if (!model || seen.has(model)) return [];
+    seen.add(model);
+    for (const [heading, priceLabel, priceType] of fields) {
+      const matches = $(card)
+        .find("dt")
+        .filter((_, el) => $(el).text().trim() === heading);
+      if (matches.length !== 1) return [];
+      const text = matches.next("dd").text().trim();
+      const amount = text.match(
+        /^[¥￥]\s*(\d{1,5}(?:\.\d{1,4})?)\s*\/\s*MTok$/i,
+      )?.[1];
+      if (!amount || Number(amount) <= 0) return [];
+      offers.push(
+        apiOffer({
+          raw,
+          providerSlug: "kimi-api",
+          parserVersion: KIMI_API_VERSION,
+          modelName: model,
+          modelOrder,
+          priceType,
+          priceLabel,
+          value: Number(amount),
+        }),
+      );
+    }
+  }
+  return seen.size === expected.size ? offers : [];
 }
 
 export function parseGlmApi(raw: RawCollectionResult): NormalizedOffer[] {
@@ -791,6 +1104,85 @@ export function parseSiliconFlowApi(
     }
   });
   return dedupeOffers(offers);
+}
+
+export const HUAWEI_MAAS_VERSION = "huawei-maas-api-v8";
+
+export function parseHuaweiCurrentOfficial(
+  raw: RawCollectionResult,
+): NormalizedOffer[] {
+  const expected = new Map<string, string[]>([
+    ["openPangu-2.1-Pro", ["-"]],
+    ["GLM-5.4", ["-"]],
+    ["GLM-5.3", ["-"]],
+    ["GLM-5.2-Arkts-Spark", ["-"]],
+    ["GLM-5.2", ["时段1", "时段2"]],
+    ["DeepSeek-V4.1-Flash-1017", ["时段1", "时段2"]],
+  ]);
+  const retired = new Set(["openPangu-2.0-Pro", "openPangu-2.0-Flash"]);
+  const tables = officialTables(raw.body).filter(({ rows }) => {
+    const [head, sub] = rows;
+    return (
+      head?.[0] === "模型名称" &&
+      head?.[1] === "是否支持忙闲时" &&
+      head?.[2] === "单次请求的Token数" &&
+      head?.[3] === "时段" &&
+      /单价[（(]元\s*\/\s*百万\s*tokens[）)]/i.test(head?.[4] ?? "") &&
+      sub?.slice(4, 7).join("|") === "输入（缓存命中）|输入|输出"
+    );
+  });
+  if (tables.length !== 1) return [];
+  const order = modelOrderer();
+  const seen = new Set<string>();
+  const offers: NormalizedOffer[] = [];
+  for (const [tierOrder, row] of tables[0].rows.slice(2).entries()) {
+    const [modelName, usesTime, contextLimit, period, cache, input, output] =
+      row;
+    if (retired.has(modelName)) continue;
+    const allowed = expected.get(modelName);
+    const tier = period === "-" || period === "—" ? "-" : period;
+    const key = modelName + "|" + tier;
+    if (
+      !allowed?.includes(tier) ||
+      seen.has(key) ||
+      !/^[-—]$/.test(contextLimit ?? "") ||
+      (tier === "-" ? usesTime !== "否" : usesTime !== "是")
+    )
+      return [];
+    seen.add(key);
+    for (const [priceType, priceLabel, value] of [
+      ["cached_input", "输入（缓存命中）", cache],
+      ["input", "输入", input],
+      ["output", "输出", output],
+    ] as const) {
+      if (modelName === "GLM-5.2" && priceType === "cached_input") {
+        if (!/^[-—]$/.test(value ?? "")) return [];
+        continue;
+      }
+      const amount = Number(value);
+      if (
+        !/^\d{1,5}(?:\.\d{1,6})?$/.test(value ?? "") ||
+        !(amount >= 0.000001 && amount <= 10000)
+      )
+        return [];
+      offers.push(
+        apiOffer({
+          raw,
+          providerSlug: "huawei-maas-api",
+          parserVersion: HUAWEI_MAAS_VERSION,
+          modelName,
+          modelOrder: order(modelName),
+          priceType,
+          priceLabel,
+          value: amount,
+          category: "华为云 MaaS",
+          tier: tier === "-" ? undefined : `是 · ${tier}`,
+          tierOrder,
+        }),
+      );
+    }
+  }
+  return seen.size === 8 && offers.length === 22 ? offers : [];
 }
 
 export function parseHuaweiMaaSApi(
