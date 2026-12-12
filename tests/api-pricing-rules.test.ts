@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   apiPricingRules,
   parseBaiduApi,
+  parseBaiduQianfanOfficial,
   parseBaichuanApi,
   parseDeepSeekApi,
   parseDoubaoApi,
@@ -112,6 +113,61 @@ describe("maintainable API pricing rules", () => {
     expect(offers[1].modelName).toBe("ERNIE 5.1");
   });
 
+  it("preserves Baidu CNY per million, rate tiers and model versions", () => {
+    const models = {
+      "ERNIE-5.5-Flash-Preview": 6,
+      "ERNIE-Light-DT-1.0": 3,
+      "ERNIE-5.1": 4,
+      "DeepSeek-V4.1-Flash-1017": 6,
+      "DeepSeek-V4.1-Flash": 6,
+      "DeepSeek-V4-Pro-0813": 6,
+      "DeepSeek-V4-Pro）": 3,
+      "MiniMax-M4": 3,
+      "GLM-5.4": 3,
+      "GLM-5.3-Flash": 3,
+      "GLM-5.3": 3,
+      "GLM-5.2-Fast": 3,
+      "GLM-5.2": 3,
+      "Qwen3.5-397B-A17B": 4,
+      "Qwen3.5-122B-A10B": 4,
+      "Qwen3.5-27B": 4,
+      "Qwen3.5-35B-A3B": 4,
+    };
+    const rows = Object.entries(models).flatMap(([id, count]) =>
+      Array.from(
+        { length: count },
+        (_, i) =>
+          `<tr><td>展示名</td><td>${id}</td><td>推理服务</td><td>${["输入", "命中缓存", "输出"][i % 3]}（档${Math.floor(i / 3) + 1}）</td><td>活动价：1原价：2</td><td>-</td><td>元/百万tokens</td></tr>`,
+      ),
+    );
+    const table = (body: string) =>
+      `<table><tr><th>模型名称</th><th>版本名称</th><th>服务内容</th><th>子项</th><th>在线推理</th><th>批量推理</th><th>单位</th></tr>${body}</table>`;
+    const html = table(rows.join(""));
+    const offers = parseBaiduQianfanOfficial(raw(html + html));
+    expect(offers).toHaveLength(68);
+    expect(
+      offers.every(
+        (offer) => offer.amountMinor === 200 && offer.unit === "/百万 tokens",
+      ),
+    ).toBe(true);
+    expect(offers.some((offer) => offer.modelName === "DeepSeek-V4-Pro")).toBe(
+      true,
+    );
+    expect(
+      parseBaiduQianfanOfficial(raw(table(rows.slice(1).join("")))),
+    ).toEqual([]);
+    expect(
+      parseBaiduQianfanOfficial(
+        raw(html + table(rows[0].replace("原价：2", "原价：3"))),
+      ),
+    ).toEqual([]);
+    expect(
+      parseBaiduQianfanOfficial(
+        raw(html.replace("元/百万tokens", "元/千tokens")),
+      ),
+    ).toEqual([]);
+  });
+
   it("keeps all Hunyuan and MiniMax model rows", () => {
     const hunyuan = parseHunyuanApi(
       raw(`<table>
@@ -168,15 +224,38 @@ describe("maintainable API pricing rules", () => {
     ).toBe(true);
   });
 
-  it("reads every Kimi model row in the official data block", () => {
-    const offers = parseKimiApi(
-      raw(`rows={[
-        ["kimi-k3", "1M tokens", "¥2", "¥20", "¥100"],
-        ["kimi-k2.5", "1M tokens", "¥1", "¥10", "¥50"]
-      ]}`),
-    );
-    expect(offers).toHaveLength(6);
-    expect(offers.filter((offer) => offer.modelOrder === 1)).toHaveLength(3);
+  it("reads all four CNY rates for the three Kimi official model cards", () => {
+    const card = (name: string, values: number[]) =>
+      `<a class="latest-models-link"><h3>${name}</h3><dl>${[
+        "输入",
+        "输出",
+        "缓存写入",
+        "缓存命中",
+      ]
+        .map(
+          (label, idx) =>
+            `<div><dt>${label}</dt><dd>¥${values[idx]} / MTok</dd></div>`,
+        )
+        .join("")}</dl></a>`;
+    const pro = card("K3.1 Pro", [13, 68, 13, 1.3]);
+    const highspeed = card("K3.1 Pro Highspeed", [26, 136, 26, 1.3]);
+    const k3 = card("K3", [20, 100, 20, 2]);
+    const offers = parseKimiApi(raw(pro + highspeed + k3));
+    expect(offers).toHaveLength(12);
+    expect(
+      offers.find(
+        (offer) =>
+          offer.modelName === "kimi-k3.1-pro-highspeed" &&
+          offer.priceType === "output",
+      )?.amountMinor,
+    ).toBe(13600);
+    expect(parseKimiApi(raw(pro + k3))).toEqual([]);
+    expect(
+      parseKimiApi(
+        raw(pro + highspeed + k3.replace("¥100 / MTok", "$100 / MTok")),
+      ),
+    ).toEqual([]);
+    expect(parseKimiApi(raw(pro + pro + highspeed + k3))).toEqual([]);
   });
 
   it("classifies cache misses as uncached input", () => {

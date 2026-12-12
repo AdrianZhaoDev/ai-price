@@ -155,6 +155,105 @@ export function parseQwenApi(raw: RawCollectionResult): NormalizedOffer[] {
   return dedupeOffers(offers);
 }
 
+export const BAIDU_API_SOURCE =
+  "https://cloud.baidu.com/doc/qianfan/s/wmh4sv6ya";
+export const BAIDU_API_VERSION = "baidu-api-v5";
+
+export function parseBaiduQianfanOfficial(
+  raw: RawCollectionResult,
+): NormalizedOffer[] {
+  const quotes = new Map<string, NormalizedOffer>();
+  const modelOrder = modelOrderer();
+  const expected = new Map(
+    Object.entries({
+      "ERNIE-5.5-Flash-Preview": 6,
+      "ERNIE-Light-DT-1.0": 3,
+      "ERNIE-5.1": 4,
+      "DeepSeek-V4.1-Flash-1017": 6,
+      "DeepSeek-V4.1-Flash": 6,
+      "DeepSeek-V4-Pro-0813": 6,
+      "DeepSeek-V4-Pro": 3,
+      "MiniMax-M4": 3,
+      "GLM-5.4": 3,
+      "GLM-5.3-Flash": 3,
+      "GLM-5.3": 3,
+      "GLM-5.2-Fast": 3,
+      "GLM-5.2": 3,
+      "Qwen3.5-397B-A17B": 4,
+      "Qwen3.5-122B-A10B": 4,
+      "Qwen3.5-27B": 4,
+      "Qwen3.5-35B-A3B": 4,
+    }),
+  );
+  for (const { rows } of officialTables(raw.body)) {
+    const header = rows[0] ?? [];
+    if (!header.some((label) => label.startsWith("批量推理"))) continue;
+    const pos = ["版本名称", "服务内容", "子项", "在线推理", "单位"].map(
+      (label) => header.indexOf(label),
+    );
+    if (pos.some((index) => index < 0)) continue;
+    for (const row of rows.slice(1)) {
+      const [version, service, item, charge, unit] = pos.map(
+        (index) => row[index] ?? "",
+      );
+      // The lifecycle register supersedes Kimi-K2.6's stale table entry. The
+      // SVG alias has a published rate but no verified public API model ID.
+      if (
+        /^Kimi-K2\.6(?:（即将下线）)?$/.test(version) ||
+        version === "Unlimited-SVG"
+      )
+        continue;
+      const modelName =
+        version === "DeepSeek-V4-Pro）" ? "DeepSeek-V4-Pro" : version;
+      const priceType = priceTypeFrom(item);
+      const field = charge.match(
+        /^(?:活动价[:：]\s*\d+(?:\.\d+)?\s*原价[:：]\s*)?(\d{1,5}(?:\.\d{1,6})?)$/,
+      )?.[1];
+      if (
+        !expected.has(modelName) ||
+        !field ||
+        !/^元\s*\/\s*百万\s*tokens$/i.test(unit) ||
+        !/^(?:cached_input|input|output)$/.test(priceType)
+      )
+        return [];
+      const tier = [
+        service.replace(/^推理服务\s*/, ""),
+        item.match(/（(.+)）$/)?.[1] ?? "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const offer = apiOffer({
+        raw,
+        providerSlug: "ernie-api",
+        parserVersion: BAIDU_API_VERSION,
+        modelName,
+        modelOrder: modelOrder(modelName),
+        priceLabel:
+          priceType === "cached_input"
+            ? "命中缓存"
+            : priceType === "input"
+              ? "输入"
+              : "输出",
+        priceType,
+        value: Number(field),
+        tier,
+        category: "在线推理",
+      });
+      const k = offer.canonicalPlanSlug!;
+      const previous = quotes.get(k);
+      if (previous && previous.amountMinor !== offer.amountMinor) return [];
+      quotes.set(k, offer);
+    }
+  }
+  const verified = [...quotes.values()];
+  const byModel = new Map<string, number>();
+  for (const offer of verified)
+    byModel.set(offer.modelName!, (byModel.get(offer.modelName!) ?? 0) + 1);
+  return [...expected].every(([model, count]) => byModel.get(model) === count)
+    ? verified
+    : [];
+}
+
 export function parseBaiduApi(raw: RawCollectionResult): NormalizedOffer[] {
   const orderFor = modelOrderer();
   const offers: NormalizedOffer[] = [];
@@ -414,31 +513,54 @@ export function parseMiniMaxApi(raw: RawCollectionResult): NormalizedOffer[] {
   return dedupeOffers(offers);
 }
 
+export const KIMI_API_SOURCE = "https://platform.kimi.com/";
+export const KIMI_API_VERSION = "kimi-api-v5";
+
 export function parseKimiApi(raw: RawCollectionResult): NormalizedOffer[] {
-  const matches = [
-    ...raw.body.matchAll(
-      /\["([^"]+)",\s*"([^"]*tokens[^"]*)",\s*"¥([\d.]+)",\s*"¥([\d.]+)",\s*"¥([\d.]+)"/gi,
-    ),
-  ];
-  return matches.flatMap((match, modelOrder) => {
-    const modelName = match[1];
-    return [
-      ["缓存命中输入", "cached_input", Number(match[3])],
-      ["缓存未命中输入", "input", Number(match[4])],
-      ["输出", "output", Number(match[5])],
-    ].map(([priceLabel, priceType, value]) =>
-      apiOffer({
-        raw,
-        providerSlug: "kimi-api",
-        parserVersion: "kimi-api-v4",
-        modelName,
-        modelOrder,
-        priceLabel: String(priceLabel),
-        priceType: priceType as "cached_input" | "input" | "output",
-        value: Number(value),
-      }),
-    );
-  });
+  const $ = load(raw.body);
+  const expected = new Map([
+    ["K3", "kimi-k3"],
+    ["K3.1 Pro", "kimi-k3.1-pro"],
+    ["K3.1 Pro Highspeed", "kimi-k3.1-pro-highspeed"],
+  ]);
+  const fields = [
+    ["缓存命中", "缓存命中输入", "cached_input"],
+    ["输入", "缓存未命中输入", "input"],
+    ["输出", "输出", "output"],
+    ["缓存写入", "缓存写入（首页默认 TTL）", "cache_write"],
+  ] as const;
+  const cards = $(".latest-models-link").toArray();
+  const offers: NormalizedOffer[] = [];
+  const seen = new Set<string>();
+  for (const [modelOrder, card] of cards.entries()) {
+    const model = expected.get($(card).find("h3").text().trim());
+    if (!model || seen.has(model)) return [];
+    seen.add(model);
+    for (const [heading, priceLabel, priceType] of fields) {
+      const matches = $(card)
+        .find("dt")
+        .filter((_, el) => $(el).text().trim() === heading);
+      if (matches.length !== 1) return [];
+      const text = matches.next("dd").text().trim();
+      const amount = text.match(
+        /^[¥￥]\s*(\d{1,5}(?:\.\d{1,4})?)\s*\/\s*MTok$/i,
+      )?.[1];
+      if (!amount || Number(amount) <= 0) return [];
+      offers.push(
+        apiOffer({
+          raw,
+          providerSlug: "kimi-api",
+          parserVersion: KIMI_API_VERSION,
+          modelName: model,
+          modelOrder,
+          priceType,
+          priceLabel,
+          value: Number(amount),
+        }),
+      );
+    }
+  }
+  return seen.size === expected.size ? offers : [];
 }
 
 export function parseGlmApi(raw: RawCollectionResult): NormalizedOffer[] {

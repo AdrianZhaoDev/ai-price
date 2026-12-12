@@ -4,7 +4,9 @@ import { normalizeMiniMaxMarkdown } from "@/lib/collectors/adapters/api-pricing/
 import { errorDiagnosticDetails } from "@/lib/collectors/diagnostics";
 import {
   parseBaichuanApi,
-  parseBaiduApi,
+  BAIDU_API_SOURCE,
+  BAIDU_API_VERSION,
+  parseBaiduQianfanOfficial,
   parseDeepSeekApi,
   parseDoubaoApi,
   parseGlmApi,
@@ -13,6 +15,8 @@ import {
   parseGeminiApi,
   parseHuaweiMaaSApi,
   parseHunyuanApi,
+  KIMI_API_SOURCE,
+  KIMI_API_VERSION,
   parseKimiApi,
   parseLongCatApi,
   parseMimoApi,
@@ -963,16 +967,53 @@ export function parseHuaweiTokenPlan(
     });
 }
 
-const GLM_CODING_PLAN_PARSER_VERSION = "glm-coding-plan-v7";
+const GLM_CODING_PLAN_PARSER_VERSION = "glm-coding-plan-v9";
 const GLM_CODING_PLAN_MINIMUM_OFFERS = 9;
 
-export function glmCodingPlanPriceChunkPaths(runtimeBody: string): string[] {
+export function glmCodingPlanPriceChunkPaths(
+  runtimeBody: string,
+  appBody = "",
+): string[] {
   const paths: string[] = [];
   for (const match of runtimeBody.matchAll(
     /(?:"(ClaudeCode~(?:SpecialArea~)?subscribe-overview)"|"?(ClaudeCode)"?):"([a-f0-9]+)"/g,
   )) {
     const path = `${match[1] ?? match[2]}.${match[3]}.js`;
     if (!paths.includes(path)) paths.push(path);
+  }
+  // Webpack 5 separates numeric chunk IDs, names and JS hashes. Only follow
+  // dependencies of the official Coding Plan route, never the CSS hash map.
+  const loader = runtimeBody.match(/\.u=function\([^)]*\)\{([\s\S]*?)\},/)?.[1];
+  if (loader) {
+    const maps = [...loader.matchAll(/\{([^{}]*)\}\[\w+\]/g)].map(
+      (map) =>
+        new Map(
+          [...map[1].matchAll(/(\d+):"([^"\\]+)"/g)].map((entry) => [
+            entry[1],
+            entry[2],
+          ]),
+        ),
+    );
+    const [names, hashes] = maps;
+    const ids = new Set<string>();
+    for (const [id, name] of names ?? []) {
+      if (/^ClaudeCode(?:~(?:SpecialArea~)?subscribe-overview)?$/.test(name)) {
+        ids.add(id);
+      }
+    }
+    for (const route of appBody.matchAll(
+      /path:"\/(?:glm-coding|claude-code)",(?:name:[^,]+,)?component:\(\)=>Promise\.all\(\[([^\]]+)\]\)/g,
+    )) {
+      for (const match of route[1].matchAll(/\.e\((\d+)\)/g)) ids.add(match[1]);
+    }
+    for (const id of ids) {
+      const name = names?.get(id) ?? id;
+      const hash = hashes?.get(id);
+      if (!/^[\w~-]+$/.test(name) || !hash || !/^[a-f0-9]+$/.test(hash))
+        continue;
+      const path = `${name}.${hash}.js`;
+      if (!paths.includes(path)) paths.push(path);
+    }
   }
   return paths.sort((left, right) => {
     const leftIsPriceChunk = left.startsWith("ClaudeCode.");
@@ -981,22 +1022,351 @@ export function glmCodingPlanPriceChunkPaths(runtimeBody: string): string[] {
   });
 }
 
+function glmCodingPlanVersionDeclarations(body: string) {
+  const tokens = glmCodingTokens(body);
+  const declarations: { version: number; index: number; end: number }[] = [];
+  const activeDeclarations = new Set<number>();
+  let depth = 0;
+  for (const [index, token] of tokens.entries()) {
+    if (token.kind === "symbol" && ["{", "[", "("].includes(token.text)) {
+      depth++;
+      continue;
+    }
+    if (token.kind === "symbol" && ["}", "]", ")"].includes(token.text)) {
+      activeDeclarations.delete(depth);
+      depth--;
+      continue;
+    }
+    if (token.kind === "symbol" && token.text === ";") {
+      activeDeclarations.delete(depth);
+      continue;
+    }
+    if (
+      token.kind === "word" &&
+      ["const", "let", "var"].includes(token.text) &&
+      (tokens[index + 1]?.kind === "word" ||
+        ["{", "["].includes(tokens[index + 1]?.text ?? ""))
+    ) {
+      activeDeclarations.add(depth);
+      continue;
+    }
+    const previous = tokens[index - 1];
+    const isDeclarator =
+      (previous?.kind === "word" &&
+        ["const", "let", "var"].includes(previous.text)) ||
+      (previous?.kind === "symbol" &&
+        previous.text === "," &&
+        activeDeclarations.has(depth));
+    const value = tokens[index + 2];
+    const next = tokens[index + 3];
+    if (
+      token.kind !== "word" ||
+      !isDeclarator ||
+      tokens[index + 1]?.kind !== "symbol" ||
+      tokens[index + 1]?.text !== "=" ||
+      value?.kind !== "string" ||
+      next?.kind !== "symbol" ||
+      ![",", ";"].includes(next.text)
+    )
+      continue;
+    const version = value.text.match(/^V(\d+)$/)?.[1];
+    if (version)
+      declarations.push({
+        version: Number(version),
+        index: previous.index,
+        end: value.end,
+      });
+  }
+  return declarations;
+}
+
+function glmCodingPlanOfferFingerprint(offers: NormalizedOffer[]): string {
+  return JSON.stringify(
+    offers
+      .map((offer) => [
+        offer.canonicalPlanSlug,
+        offer.currency,
+        offer.billingPeriod,
+        offer.amountMinor,
+      ])
+      .sort((left, right) => String(left[0]).localeCompare(String(right[0]))),
+  );
+}
+
+function validGlmCodingPriceText(value: string | undefined): value is string {
+  if (!value || !/^\d+(?:\.\d{1,2})?$/.test(value)) return false;
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount >= 0.01 && amount <= 100_000;
+}
+
+type GlmCompactProduct = Partial<
+  Record<"type" | "unitkey" | "productid" | "saleprice" | "renewamount", string>
+>;
+
+function glmCodingTokens(body: string) {
+  const tokens: {
+    text: string;
+    kind: "string" | "number" | "word" | "symbol" | "opaque";
+    index: number;
+    end: number;
+  }[] = [];
+  const regexPrefixes = new Set([
+    "=",
+    ":",
+    ",",
+    "(",
+    "[",
+    "{",
+    "!",
+    "?",
+    ";",
+    ">",
+    "return",
+  ]);
+  for (let index = 0; index < body.length;) {
+    const character = body[index];
+    if (/\s/.test(character)) {
+      index++;
+      continue;
+    }
+    if (character === "/" && body[index + 1] === "/") {
+      const end = body.indexOf("\n", index + 2);
+      index = end < 0 ? body.length : end + 1;
+      continue;
+    }
+    if (character === "/" && body[index + 1] === "*") {
+      const end = body.indexOf("*/", index + 2);
+      index = end < 0 ? body.length : end + 2;
+      continue;
+    }
+    if (['"', "'", "`"].includes(character)) {
+      const start = index++;
+      while (index < body.length && body[index] !== character) {
+        index += body[index] === "\\" ? 2 : 1;
+      }
+      const literal = body.slice(start, Math.min(++index, body.length));
+      let text: string | undefined;
+      try {
+        text =
+          character === '"'
+            ? JSON.parse(literal)
+            : literal.slice(1, -1).replace(/\\(['"\\])/g, "$1");
+      } catch {
+        /* Unsupported escape: retain a non-scalar token. */
+      }
+      tokens.push({
+        text: text ?? literal,
+        kind:
+          text !== undefined && !(character === "`" && text.includes("${"))
+            ? "string"
+            : "opaque",
+        index: start,
+        end: index,
+      });
+      continue;
+    }
+    const previous = tokens.at(-1);
+    if (character === "/" && (!previous || regexPrefixes.has(previous.text))) {
+      const start = index++;
+      let inClass = false;
+      while (index < body.length) {
+        const next = body[index++];
+        if (next === "\\") {
+          index++;
+          continue;
+        }
+        if (next === "[") inClass = true;
+        if (next === "]") inClass = false;
+        if (next === "/" && !inClass) break;
+      }
+      while (/[a-z]/i.test(body[index] ?? "")) index++;
+      tokens.push({
+        text: body.slice(start, index),
+        kind: "opaque",
+        index: start,
+        end: index,
+      });
+      continue;
+    }
+    const number = body
+      .slice(index)
+      .match(/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/)?.[0];
+    if (number) {
+      tokens.push({
+        text: number,
+        kind: "number",
+        index,
+        end: index + number.length,
+      });
+      index += number.length;
+      continue;
+    }
+    const word = body.slice(index).match(/^[$A-Za-z_][\w$]*/)?.[0];
+    if (word) {
+      tokens.push({
+        text: word,
+        kind: "word",
+        index,
+        end: index + word.length,
+      });
+      index += word.length;
+      continue;
+    }
+    tokens.push({ text: character, kind: "symbol", index, end: index + 1 });
+    index++;
+  }
+
+  return tokens;
+}
+
+function glmCompactProducts(body: string): GlmCompactProduct[] {
+  if (!/\bproductId\b/i.test(body) || !/\bunitKey\b/i.test(body)) return [];
+  const tokens = glmCodingTokens(body);
+  const frames: {
+    opener: string;
+    fields: GlmCompactProduct;
+    literalId: boolean;
+    literalMoney: boolean;
+  }[] = [];
+  const products: GlmCompactProduct[] = [];
+  const keys = new Set([
+    "type",
+    "unitkey",
+    "productid",
+    "saleprice",
+    "renewamount",
+  ]);
+  for (const [index, token] of tokens.entries()) {
+    if (token.kind === "symbol" && ["{", "[", "("].includes(token.text)) {
+      frames.push({
+        opener: token.text,
+        fields: {},
+        literalId: false,
+        literalMoney: false,
+      });
+      continue;
+    }
+    if (token.kind === "symbol" && ["}", "]", ")"].includes(token.text)) {
+      const frame = frames.pop();
+      if (
+        frame?.opener === "{" &&
+        "productid" in frame.fields &&
+        ("type" in frame.fields || "unitkey" in frame.fields) &&
+        (frame.literalId ||
+          (frame.fields.type && frame.fields.unitkey && frame.literalMoney))
+      ) {
+        products.push(frame.fields);
+      }
+      continue;
+    }
+    const frame = frames.at(-1);
+    const key = token.text.toLowerCase() as keyof GlmCompactProduct;
+    if (
+      frame?.opener !== "{" ||
+      !["word", "string"].includes(token.kind) ||
+      !keys.has(key) ||
+      tokens[index + 1]?.text !== ":" ||
+      tokens[index + 1]?.kind !== "symbol" ||
+      !["{", ","].includes(tokens[index - 1]?.text ?? "")
+    )
+      continue;
+    const value = tokens[index + 2];
+    const delimiter = tokens[index + 3];
+    const literal = Boolean(
+      value &&
+      ["string", "number"].includes(value.kind) &&
+      delimiter?.kind === "symbol" &&
+      [",", "}"].includes(delimiter.text),
+    );
+    frame.fields[key] = literal ? value.text : undefined;
+    if (key === "productid")
+      frame.literalId = literal && value.kind === "string";
+    if (["saleprice", "renewamount"].includes(key) && literal)
+      frame.literalMoney = true;
+  }
+  return products;
+}
+
+function isGlmCodingPriceData(body: string): boolean {
+  // The named ClaudeCode chunk also declares V2/V3 team UI configuration,
+  // without any quote data. Billing tables are in shared route dependencies.
+  const tokens = glmCodingTokens(body);
+  const hasBillingTable = tokens.some((key, index) => {
+    const separator = tokens[index + 1];
+    const value = tokens[index + 2];
+    const end = tokens[index + 3];
+    if (!["word", "string"].includes(key.kind) || separator?.kind !== "symbol")
+      return false;
+    if (key.text === "stepUnit")
+      return separator.text === ":" && value?.kind === "string" && !!value.text;
+    if (!["items", "plans", "products", "prices"].includes(key.text))
+      return false;
+    const previous = tokens[index - 1];
+    const isProperty =
+      separator.text === ":" &&
+      previous?.kind === "symbol" &&
+      ["{", ","].includes(previous.text);
+    const isAssignment = separator.text === "=" && key.kind === "word";
+    return (
+      (isProperty || isAssignment) &&
+      value?.kind === "symbol" &&
+      value.text === "[" &&
+      end?.kind === "symbol" &&
+      end.text === "]"
+    );
+  });
+  return hasBillingTable || glmCompactProducts(body).length > 0;
+}
+
 export async function findCompleteGlmCodingPlanChunk(
   chunkPaths: string[],
   loadChunk: (chunkPath: string) => Promise<RawCollectionResult>,
   signal?: AbortSignal,
 ): Promise<RawCollectionResult | null> {
+  const candidates: {
+    raw: RawCollectionResult;
+    version: number;
+    offers: NormalizedOffer[];
+  }[] = [];
+  let loadFailed = false;
   for (const chunkPath of chunkPaths) {
     try {
       const raw = await loadChunk(chunkPath);
-      if (parseGlmCodingPlan(raw).length >= GLM_CODING_PLAN_MINIMUM_OFFERS) {
-        return raw;
+      const version = Math.max(
+        0,
+        ...glmCodingPlanVersionDeclarations(raw.body).map(
+          (match) => match.version,
+        ),
+      );
+      if (!Number.isSafeInteger(version)) return null;
+      const offers = parseGlmCodingPlan(raw);
+      if (offers.length > 0 || isGlmCodingPriceData(raw.body)) {
+        candidates.push({ raw, version, offers });
       }
     } catch (error) {
       if (signal?.aborted) throw error;
+      loadFailed = true;
     }
   }
-  return null;
+  // A failed dependency could contain the current version. Never accept an
+  // older complete table while another relevant route asset is unverified.
+  if (loadFailed || candidates.length === 0) return null;
+  const highestVersion = Math.max(
+    ...candidates.map((candidate) => candidate.version),
+  );
+  const complete = candidates.filter(
+    (candidate) => candidate.version === highestVersion,
+  );
+  if (
+    complete.some(
+      (candidate) => candidate.offers.length < GLM_CODING_PLAN_MINIMUM_OFFERS,
+    )
+  )
+    return null;
+  const fingerprints = new Set(
+    complete.map(({ offers }) => glmCodingPlanOfferFingerprint(offers)),
+  );
+  return fingerprints.size === 1 ? complete[0].raw : null;
 }
 
 export function parseGlmCodingPlan(
@@ -1008,35 +1378,76 @@ export function parseGlmCodingPlan(
     year: "年付",
   } as const;
   const compactOffers = new Map<string, NormalizedOffer>();
-  for (const product of raw.body.matchAll(
-    /\{type:"(lite|pro|max)",unitKey:"(month|quarter|year)",productId:"[^"]+"[^}]{0,600}\}/gi,
-  )) {
-    const plan = `${product[1][0].toUpperCase()}${product[1].slice(1).toLowerCase()}`;
-    const unit = product[2] as keyof typeof periodNames;
-    const salePrice = Number(product[0].match(/salePrice:([\d.]+)/)?.[1]);
-    const renewalTotal = Number(product[0].match(/renewAmount:([\d.]+)/)?.[1]);
-    const price =
-      unit === "month" || !Number.isFinite(renewalTotal)
-        ? salePrice
-        : renewalTotal;
-    if (!Number.isFinite(price)) continue;
-
-    compactOffers.set(
-      `${plan}-${unit}`,
-      cnyOffer({
-        providerSlug: "glm-coding-plan",
-        planSlug: `glm-coding-${plan.toLowerCase()}-${unit}`,
-        planName: `${plan} · ${periodNames[unit]}`,
-        displayPrice: `¥${price}`,
-        billingPeriod: unit,
-        channel: "official_web",
-        sourceUrl: raw.sourceUrl,
-        observedAt: raw.observedAt,
-        parserVersion: GLM_CODING_PLAN_PARSER_VERSION,
-      }),
+  const versions = glmCodingPlanVersionDeclarations(raw.body);
+  if (versions.length > 0) {
+    const highest = Math.max(...versions.map((version) => version.version));
+    if (!Number.isSafeInteger(highest)) return [];
+    const declarations = versions.flatMap((version, index) => {
+      if (version.version !== highest) return [];
+      return [
+        parseGlmCodingPlan({
+          ...raw,
+          body: raw.body.slice(version.end, versions[index + 1]?.index),
+        }),
+      ];
+    });
+    if (declarations.length === 1) return declarations[0];
+    const fingerprints = new Set(
+      declarations.map(glmCodingPlanOfferFingerprint),
     );
+    if (
+      fingerprints.size !== 1 ||
+      declarations.some(
+        (offers) => offers.length < GLM_CODING_PLAN_MINIMUM_OFFERS,
+      )
+    ) {
+      throw new CollectionError(
+        "STRUCTURE_CHANGED",
+        "Conflicting or incomplete GLM tables share the highest version.",
+      );
+    }
+    return declarations[0];
   }
-  if (compactOffers.size > 0) return [...compactOffers.values()];
+  for (const product of glmCompactProducts(raw.body)) {
+    if (
+      !/^(?:lite|pro|max)$/i.test(product.type ?? "") ||
+      !/^(?:month|quarter|year)$/i.test(product.unitkey ?? "")
+    ) {
+      throw new CollectionError(
+        "STRUCTURE_CHANGED",
+        "GLM compact prices contain an unverified plan or billing period.",
+      );
+    }
+    const plan = `${product.type![0].toUpperCase()}${product.type!.slice(1).toLowerCase()}`;
+    const unit = product.unitkey!.toLowerCase() as keyof typeof periodNames;
+    const salePrice = product.saleprice;
+    const renewalTotal = product.renewamount;
+    const price = unit === "month" ? salePrice : renewalTotal;
+    if (!validGlmCodingPriceText(price)) continue;
+
+    const key = `${plan}-${unit}`;
+    const offer = cnyOffer({
+      providerSlug: "glm-coding-plan",
+      planSlug: `glm-coding-${plan.toLowerCase()}-${unit}`,
+      planName: `${plan} · ${periodNames[unit]}`,
+      displayPrice: `¥${price}`,
+      billingPeriod: unit,
+      channel: "official_web",
+      sourceUrl: raw.sourceUrl,
+      observedAt: raw.observedAt,
+      parserVersion: GLM_CODING_PLAN_PARSER_VERSION,
+    });
+    const previous = compactOffers.get(key);
+    if (previous && previous.amountMinor !== offer.amountMinor) {
+      throw new CollectionError(
+        "STRUCTURE_CHANGED",
+        "Conflicting GLM quotes share a plan identity.",
+      );
+    }
+    compactOffers.set(key, offer);
+  }
+  if (compactOffers.size > 0 || versions.length > 0)
+    return [...compactOffers.values()];
 
   const dynamicOffers = [
     ...raw.body.matchAll(
@@ -1047,7 +1458,7 @@ export function parseGlmCodingPlan(
     const salePrice = product[0].match(/salePrice:([\d.]+)/)?.[1];
     const unit = product[0].match(/unit:"(month|quarter|year)"/)?.[1] as
       keyof typeof periodNames | undefined;
-    if (!salePrice || !unit) return [];
+    if (!validGlmCodingPriceText(salePrice) || !unit) return [];
     return [
       cnyOffer({
         providerSlug: "glm-coding-plan",
@@ -1070,13 +1481,13 @@ export function parseGlmCodingPlan(
     ),
   ].flatMap((product) => {
     const monthlyPrices = [...product[2].matchAll(/[¥￥]\s*([\d.]+)\/月/g)].map(
-      (match) => Number(match[1]),
+      (match) => match[1],
     );
-    const quarterTotal = Number(
-      product[2].match(/下个季度续费金额[：:]\s*[¥￥]\s*([\d.]+)/)?.[1],
-    );
+    const quarterTotal = product[2].match(
+      /下个季度续费金额[：:]\s*[¥￥]\s*([\d.]+)/,
+    )?.[1];
     const standardMonth = monthlyPrices[1] ?? monthlyPrices[0];
-    if (!Number.isFinite(standardMonth)) {
+    if (!validGlmCodingPriceText(standardMonth)) {
       return [];
     }
 
@@ -1094,7 +1505,7 @@ export function parseGlmCodingPlan(
         parserVersion: GLM_CODING_PLAN_PARSER_VERSION,
       }),
     ];
-    if (!Number.isFinite(quarterTotal)) return offers;
+    if (!validGlmCodingPriceText(quarterTotal)) return offers;
     return [
       ...offers,
       cnyOffer({
@@ -1112,46 +1523,52 @@ export function parseGlmCodingPlan(
   });
 }
 
+const CODEBUDDY_PRICE_URL = "https://www.codebuddy.cn/docs/ide/Account/pricing";
+const CODEBUDDY_PARSER_VERSION = "codebuddy-pricing-v4";
+
 export function parseCodeBuddyPricing(
   raw: RawCollectionResult,
 ): NormalizedOffer[] {
-  const plans = [
-    { id: "free", title: "体验版", price: 0 },
-    { id: "youth", title: "青春版", priceKey: "monthly" },
-    { id: "standard", title: "标准版", priceKey: "monthly-auto" },
-    { id: "advanced", title: "高级版", priceKey: "monthly-auto" },
-    { id: "flagship", title: "旗舰版", priceKey: "monthly-auto" },
-  ];
+  const tables = allTableRows(raw.body).filter(
+    ([header]) => header?.join("|") === "版本|体验版|标准版|高级版|旗舰版",
+  );
+  if (tables.length !== 1) return [];
+  const renewals = tables[0].filter((row) =>
+    /^连续包月(?:[（(].*[）)])?$/.test(row[0] ?? ""),
+  );
+  const ordinary = tables[0].filter((row) => row[0] === "月付");
+  if (
+    renewals.length !== 1 ||
+    ordinary.length !== 1 ||
+    renewals[0].length !== 5 ||
+    ordinary[0].length !== 5 ||
+    ordinary[0][1] !== "免费" ||
+    !/^[—–-]$/.test(renewals[0][1])
+  )
+    return [];
 
-  return plans.flatMap((plan) => {
-    const start = raw.body.indexOf(`id:"${plan.id}"`);
-    if (start < 0) return [];
-    const segment = raw.body.slice(start, start + 1_700);
-    const price =
-      plan.price ??
-      Number(
-        segment.match(
-          new RegExp(`"?${plan.priceKey}"?:\\{price:"[¥￥]\\s*([\\d.]+)"`),
-        )?.[1],
-      );
-    if (!Number.isFinite(price)) return [];
-    return [
-      cnyOffer({
-        providerSlug: "codebuddy-subscription",
-        planSlug: `codebuddy-${plan.id}-monthly`,
-        planName:
-          plan.priceKey === "monthly-auto"
-            ? `${plan.title} · 连续包月`
-            : plan.title,
-        displayPrice: `¥${price}`,
-        billingPeriod: "month",
-        channel: "official_web",
-        sourceUrl: raw.sourceUrl,
-        observedAt: raw.observedAt,
-        parserVersion: "codebuddy-pricing-v3",
-      }),
-    ];
-  });
+  const prices = renewals[0]
+    .slice(2)
+    .map((cell) => cell.match(/^(\d{1,5}(?:\.\d{1,2})?)\s*元\s*\/\s*月$/)?.[1]);
+  if (prices.some((price) => !price || Number(price) <= 0)) return [];
+  return [
+    ["free", "体验版", "0"],
+    ["standard", "标准版 · 连续包月", prices[0]],
+    ["advanced", "高级版 · 连续包月", prices[1]],
+    ["flagship", "旗舰版 · 连续包月", prices[2]],
+  ].map(([id, name, price]) =>
+    cnyOffer({
+      providerSlug: "codebuddy-subscription",
+      planSlug: `codebuddy-${id}-monthly`,
+      planName: name!,
+      displayPrice: `¥${price}`,
+      billingPeriod: "month",
+      channel: "official_web",
+      sourceUrl: raw.sourceUrl,
+      observedAt: raw.observedAt,
+      parserVersion: CODEBUDDY_PARSER_VERSION,
+    }),
+  );
 }
 
 export function parseMimoApiPricing(
@@ -1623,6 +2040,9 @@ export class OfficialPageAdapter implements PriceSourceAdapter {
   }
 
   healthCheck(offers: NormalizedOffer[]): SourceHealth {
+    if (this.id === "codebuddy-pricing-official") {
+      return officialPageHealthCheck(offers, 4);
+    }
     if (this.id === "huawei-maas-pricing-official") {
       return huaweiMaaSHealthCheck(offers);
     }
@@ -1670,7 +2090,20 @@ class GlmCodingPlanAdapter implements PriceSourceAdapter {
         observedAt: context.observedAt,
         signal: context.signal,
       });
-      const chunkPaths = glmCodingPlanPriceChunkPaths(runtime.body);
+      let chunkPaths = glmCodingPlanPriceChunkPaths(runtime.body);
+      if (/\.u=function\(/.test(runtime.body)) {
+        const appPath = $("script[src]")
+          .map((_, element) => $(element).attr("src"))
+          .get()
+          .find((src) => /\/app\.[a-f0-9]+\.js$/i.test(src));
+        if (!appPath)
+          throw new Error("GLM Coding Plan route asset was not found.");
+        const app = await fetchPage(new URL(appPath, runtimeUrl).toString(), {
+          observedAt: context.observedAt,
+          signal: context.signal,
+        });
+        chunkPaths = glmCodingPlanPriceChunkPaths(runtime.body, app.body);
+      }
       if (chunkPaths.length === 0) {
         throw new Error("GLM Coding Plan price chunk hash was not found.");
       }
@@ -1691,28 +2124,14 @@ class GlmCodingPlanAdapter implements PriceSourceAdapter {
         "GLM Coding Plan price chunks did not contain all billing periods.",
       );
     } catch (primaryError) {
-      const renderedFallbackUrl =
-        "https://r.jina.ai/https://bigmodel.cn/claude-code";
-      try {
-        const rendered = await fetchPage(renderedFallbackUrl, {
-          observedAt: context.observedAt,
-          signal: context.signal,
-          timeoutMs: 30_000,
-          attempts: 2,
-        });
-        return { ...rendered, sourceUrl: this.sourceUrl };
-      } catch (fallbackError) {
-        throw new CollectionError(
-          "FETCH_FAILED",
-          "GLM Coding Plan official page and rendered fallback both failed.",
-          {
-            primaryUrl: this.sourceUrl,
-            fallbackUrl: renderedFallbackUrl,
-            primaryError: errorDiagnosticDetails(primaryError),
-            fallbackError: errorDiagnosticDetails(fallbackError),
-          },
-        );
-      }
+      throw new CollectionError(
+        "FETCH_FAILED",
+        "GLM Coding Plan official assets did not provide complete prices.",
+        {
+          primaryUrl: this.sourceUrl,
+          primaryError: errorDiagnosticDetails(primaryError),
+        },
+      );
     }
   }
 
@@ -1721,79 +2140,35 @@ class GlmCodingPlanAdapter implements PriceSourceAdapter {
   }
 
   healthCheck(offers: NormalizedOffer[]): SourceHealth {
-    return officialPageHealthCheck(offers, GLM_CODING_PLAN_MINIMUM_OFFERS);
-  }
-}
-
-export function isCodeBuddyPlanAsset(body: string): boolean {
-  return (
-    ["free", "youth", "standard", "advanced", "flagship"].every((id) =>
-      body.includes(`id:"${id}"`),
-    ) && /["']?monthly-auto["']?:\{price:"[¥￥]\s*\d/.test(body)
-  );
-}
-
-class CodeBuddyPricingAdapter implements PriceSourceAdapter {
-  readonly id = "codebuddy-pricing-official";
-  readonly providerSlug = "codebuddy-subscription";
-  readonly sourceUrl = "https://www.codebuddy.cn/pricing/";
-  readonly parserVersion = "codebuddy-pricing-v3";
-
-  async collect(context: CollectionContext): Promise<RawCollectionResult> {
-    const page = await fetchPage(this.sourceUrl, {
-      observedAt: context.observedAt,
-      signal: context.signal,
-    });
-    const $ = load(page.body);
-    const pricingPath = $("script[src]")
-      .map((_, element) => $(element).attr("src"))
-      .get()
-      .find((src) => /\/assets\/pricing-[\w-]+\.js$/i.test(src));
-    if (!pricingPath) {
-      throw new Error("CodeBuddy pricing asset was not found.");
-    }
-    const pricingUrl = new URL(
-      pricingPath.startsWith("//") ? `https:${pricingPath}` : pricingPath,
-      this.sourceUrl,
-    ).toString();
-    const pricing = await fetchPage(pricingUrl, {
-      observedAt: context.observedAt,
-      signal: context.signal,
-    });
-    const candidates = [
-      ...new Set(
-        [...pricing.body.matchAll(/assets\/(index-[\w-]+\.js)/g)].map(
-          (match) => match[1],
-        ),
-      ),
-    ];
-    const results = await Promise.allSettled(
-      candidates.map((candidate) =>
-        fetchPage(new URL(candidate, pricingUrl).toString(), {
-          observedAt: context.observedAt,
-          signal: context.signal,
-        }),
+    const base = officialPageHealthCheck(
+      offers,
+      GLM_CODING_PLAN_MINIMUM_OFFERS,
+    );
+    if (!base.ok) return base;
+    const ids = new Set(offers.map((offer) => offer.canonicalPlanSlug));
+    const complete = ["lite", "pro", "max"].every((plan) =>
+      ["month", "quarter", "year"].every((period) =>
+        ids.has(`glm-coding-${plan}-${period}`),
       ),
     );
-    const asset = results
-      .filter(
-        (result): result is PromiseFulfilledResult<RawCollectionResult> =>
-          result.status === "fulfilled",
+    if (
+      !complete ||
+      ids.size !== offers.length ||
+      offers.some(
+        (offer) =>
+          offer.amountMinor === null ||
+          offer.amountMinor <= 0 ||
+          offer.amountMinor > 10_000_000,
       )
-      .map((result) => result.value)
-      .find((result) => isCodeBuddyPlanAsset(result.body));
-    if (!asset) {
-      throw new Error("CodeBuddy plan data asset was not found.");
+    ) {
+      return {
+        ok: false,
+        code: "STRUCTURE_CHANGED",
+        message:
+          "GLM Coding Plan billing periods were incomplete or duplicated.",
+      };
     }
-    return { ...asset, sourceUrl: this.sourceUrl };
-  }
-
-  async parse(raw: RawCollectionResult): Promise<NormalizedOffer[]> {
-    return parseCodeBuddyPricing(raw);
-  }
-
-  healthCheck(offers: NormalizedOffer[]): SourceHealth {
-    return officialPageHealthCheck(offers, 5);
+    return base;
   }
 }
 
@@ -1933,9 +2308,9 @@ export const officialPageAdapters: PriceSourceAdapter[] = [
   new OfficialPageAdapter(
     "baidu-pricing-official",
     "ernie-api",
-    "https://cloud.baidu.com/doc/qianfan-docs/s/Jm8r1826a",
-    "baidu-api-v4",
-    parseBaiduApi,
+    BAIDU_API_SOURCE,
+    BAIDU_API_VERSION,
+    parseBaiduQianfanOfficial,
   ),
   new OfficialPageAdapter(
     "baidu-token-package-official",
@@ -1977,10 +2352,9 @@ export const officialPageAdapters: PriceSourceAdapter[] = [
   new OfficialPageAdapter(
     "kimi-k3-pricing-official",
     "kimi-api",
-    "https://platform.kimi.com/docs/pricing/chat-k3",
-    "kimi-api-v4",
+    KIMI_API_SOURCE,
+    KIMI_API_VERSION,
     parseKimiApi,
-    "https://platform.kimi.com/docs/pricing/chat-k3.md",
   ),
   new OfficialPageAdapter(
     "glm-pricing-official",
@@ -2014,7 +2388,13 @@ export const officialPageAdapters: PriceSourceAdapter[] = [
     parseQoderPricing,
   ),
   new TraePricingAdapter(),
-  new CodeBuddyPricingAdapter(),
+  new OfficialPageAdapter(
+    "codebuddy-pricing-official",
+    "codebuddy-subscription",
+    CODEBUDDY_PRICE_URL,
+    CODEBUDDY_PARSER_VERSION,
+    parseCodeBuddyPricing,
+  ),
   new OfficialPageAdapter(
     "mimo-token-plan-official",
     "mimo-token-plan",

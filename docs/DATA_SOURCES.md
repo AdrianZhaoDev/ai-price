@@ -123,7 +123,7 @@ canonical plan 保存多次响应的并集，不把单次清单变短视为整�
 |    9 | 百度文心快码 Comate        | 免费、专业、旗舰版                  | `https://cloud.baidu.com/doc/COMATE/s/rlnvnio4a`                       |
 |   10 | 阿里 Qoder CN              | Free / Pro / Pro+                   | `https://help.aliyun.com/zh/lingma/billing-description`                |
 |   11 | TRAE                       | 全球 Free / Pro / Pro+ / Ultra 月付 | `https://www.trae.ai/pricing`                                          |
-|   12 | 腾讯 CodeBuddy / WorkBuddy | 体验、青春及三档连续包月            | `https://www.codebuddy.cn/pricing/`                                    |
+|   12 | 腾讯 CodeBuddy / WorkBuddy | 体验版和三档连续包月                | `https://www.codebuddy.cn/docs/ide/Account/pricing`                    |
 |   13 | Xiaomi MiMo Token Plan     | 四档月付与年付                      | `https://mimo.mi.com/docs/zh-CN/price/token-plan`                      |
 |   14 | 华为云 MaaS Token Plan     | 四档月付                            | `https://support.huaweicloud.com/price-maas/price-maas-0035.html`      |
 |   15 | 商汤 SenseNova Token Plan  | Free 公测；付费档未发布             | `https://www.sensenova.cn/token-plan`                                  |
@@ -145,6 +145,10 @@ Huawei MaaS API 的健康检查要求至少 27 个报价、9 个已验证模型�
 cached-input/input/output 三类价格信号；价格数量达到门槛但缺少模型或价格类型仍会报
 `STRUCTURE_CHANGED`，不会写入不完整结果。
 
+2026-12-12 核验：CodeBuddy 使用官方帮助中心个人会员表，排除旧青春版、老用户 ¥58 过渡续费以及企业/积分报价。GLM 读取官方路由依赖，九个套餐账期身份齐全才接收；新版空价格表不回退为旧资产报价。
+
+百度千帆 2026-12-11 版计费文档使用人民币／百万 Token。只读取有核验模型 ID 的标准在线推理报价；区分版本、上下文、峰谷和促销，忽略 OCR/批量，避免将旧文档千 Token 倍率套到新版。已退役 Kimi-K2.6 按官方退役公告排除。MiniMax、StepFun 和天翼未验证的报价不作为此批恢复数据。
+
 ## 保留的国内官方 API 采集（16）
 
 | 排名 | 产品                 | 采集范围                                      | 官方入口                                                          |
@@ -152,9 +156,9 @@ cached-input/input/output 三类价格信号；价格数量达到门槛但缺少
 |    1 | DeepSeek             | 官网全部模型的输入、缓存与输出                | `https://api-docs.deepseek.com/zh-cn/quick_start/pricing/`        |
 |    2 | 豆包 / 火山方舟      | 公开价格卡中的全部模型与计费项                | `https://www.volcengine.com/product/ark`                          |
 |    3 | 通义千问 / 百炼      | 中国内地人民币模型表的全部行与阶梯            | `https://help.aliyun.com/zh/model-studio/model-pricing`           |
-|    4 | Kimi / Moonshot      | 官方数据块列出的全部模型与三类 Token 价格     | `https://platform.kimi.com/docs/pricing/chat-k3`                  |
+|    4 | Kimi / Moonshot      | 中国站三款当前模型与四类 CNY Token 价         | `https://platform.kimi.com/`                                      |
 |    5 | 腾讯混元             | 语言、多模态、图片、视频、向量及批量任务表    | `https://cloud.tencent.com/document/product/1823/130055`          |
-|    6 | 文心 / 百度千帆      | 各模型、服务、子项与在线推理价                | `https://cloud.baidu.com/doc/qianfan-docs/s/Jm8r1826a`            |
+|    6 | 文心 / 百度千帆      | 标准在线推理价，保留版本、上下文和时段        | `https://cloud.baidu.com/doc/qianfan/s/wmh4sv6ya`                 |
 |    7 | 智谱 / BigModel      | 公开 JavaScript 中全部 GLM 模型价格组         | `https://bigmodel.cn/pricing`                                     |
 |    8 | MiniMax              | 全球语言、语音、视频、音乐等按量价目表（USD） | `https://platform.minimax.io/docs/guides/pricing-paygo.md`        |
 |    9 | 阶跃星辰             | Step Plan 主套餐和加购项                      | `https://platform.stepfun.com/docs/zh/step-plan/pricing`          |
