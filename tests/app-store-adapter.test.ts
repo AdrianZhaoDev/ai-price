@@ -78,7 +78,7 @@ describe("App Store adapter", () => {
       rawPlanName: "ChatGPT Go",
       displayPrice: "₦ 6,900.00",
       amountMinor: 690000,
-      parserVersion: "app-store-v5",
+      parserVersion: "app-store-v6",
     });
   });
 
@@ -159,11 +159,11 @@ describe("App Store adapter", () => {
   });
 
   it.each([
-    ["co", "$ 449.000,00", "$ 44.900,00", "$ 69.900,00", 44900000],
-    ["tw", "$3,290.00", "$330.00", "$570.00", 329000],
+    ["co", "$ 449.000,00", "$ 44.900,00", "$ 69.900,00"],
+    ["tw", "$3,290.00", "$330.00", "$570.00"],
   ])(
     "quarantines unverified Gemini 2 TB high quotes in %s",
-    (store, high, low, other, amount) => {
+    (store, high, low, other) => {
       const parse = (entries: [string, string][]) =>
         parseAppStoreHtml({
           html: `<dl><dt>In-App Purchases</dt><dd>${entries
@@ -188,8 +188,8 @@ describe("App Store adapter", () => {
         parse([
           ["Google AI Plus (2 TB)", low],
           ["Google AI Plus (2 TB)", high],
-        ]).map((offer) => [offer.billingPeriod, offer.amountMinor]),
-      ).toContainEqual(["year", amount]);
+        ]).map((offer) => [offer.billingPeriod, offer.displayPrice]),
+      ).toEqual([["month", low]]);
     },
   );
 

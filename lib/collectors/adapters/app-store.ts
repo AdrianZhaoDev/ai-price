@@ -1,4 +1,4 @@
-import { isAmbiguousGeminiMonthlyPrice } from "@/lib/collectors/app-store-comparability";
+import { isAmbiguousGeminiAppStorePrice } from "@/lib/collectors/app-store-comparability";
 import { load } from "cheerio";
 import { fetchPage } from "@/lib/collectors/http-client";
 import {
@@ -14,7 +14,7 @@ import type {
   SourceHealth,
 } from "@/lib/collectors/types";
 
-const APP_STORE_PARSER_VERSION = "app-store-v5";
+const APP_STORE_PARSER_VERSION = "app-store-v6";
 
 export type AppStorefront = {
   code: string;
@@ -217,7 +217,16 @@ export function parseAppStoreHtml(input: {
         pair.displayPrice,
         input.storefront.currency,
       ),
-    }));
+    }))
+    .filter(
+      (pair) =>
+        !isAmbiguousGeminiAppStorePrice({
+          providerSlug: input.providerSlug,
+          storefront: input.storefront.code,
+          rawPlanName: pair.planName,
+          amountMinor: pair.amountMinor,
+        }),
+    );
   const lowestByPlan = new Map<string, number>();
   for (const pair of parsedPairs) {
     const key = pair.planName.toLowerCase();
@@ -256,17 +265,6 @@ export function parseAppStoreHtml(input: {
   for (const pair of stablePairs.values()) {
     try {
       const amountMinor = pair.amountMinor;
-      if (
-        isAmbiguousGeminiMonthlyPrice({
-          providerSlug: input.providerSlug,
-          storefront: input.storefront.code,
-          rawPlanName: pair.planName,
-          billingPeriod: pair.billingPeriod,
-          amountMinor,
-        })
-      ) {
-        continue;
-      }
       offers.push({
         providerSlug: input.providerSlug,
         productSlug: input.providerSlug,

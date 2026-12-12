@@ -1,4 +1,4 @@
-import { geminiPlus2TbMonthlyReviewThresholds } from "@/lib/collectors/app-store-comparability";
+import { geminiPlus2TbReviewThresholds } from "@/lib/collectors/app-store-comparability";
 import { and, desc, eq, exists, ne, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { unstable_cache } from "next/cache";
@@ -97,14 +97,13 @@ export const loadSubscriptionHistory = unstable_cache(
           sql`not coalesce((
             ${sources.type} = 'app_store'
             and ${products.slug} = 'gemini'
-            and ${current.billingPeriod} = 'month'
             and (
               lower(regexp_replace(${previous.rawPlanName}, '[[:space:]]', '', 'g')) = 'googleaiplus(2tb)'
               or lower(regexp_replace(${current.rawPlanName}, '[[:space:]]', '', 'g')) = 'googleaiplus(2tb)'
             )
             and (
-              (${current.storefront} = 'CO' and greatest(${previous.amountMinor}, ${current.amountMinor}) >= ${geminiPlus2TbMonthlyReviewThresholds.CO})
-              or (${current.storefront} = 'TW' and greatest(${previous.amountMinor}, ${current.amountMinor}) >= ${geminiPlus2TbMonthlyReviewThresholds.TW})
+              (${current.storefront} = 'CO' and greatest(${previous.amountMinor}, ${current.amountMinor}) >= ${geminiPlus2TbReviewThresholds.CO})
+              or (${current.storefront} = 'TW' and greatest(${previous.amountMinor}, ${current.amountMinor}) >= ${geminiPlus2TbReviewThresholds.TW})
             )
           ), false)`,
           // A changed explicit Pro tier is a different product, regardless
@@ -140,6 +139,6 @@ export const loadSubscriptionHistory = unstable_cache(
       })),
     };
   },
-  ["subscription-price-history-v5"],
+  ["subscription-price-history-v6"],
   { tags: [PRICING_PAGE_CACHE_TAG], revalidate: 900 },
 );

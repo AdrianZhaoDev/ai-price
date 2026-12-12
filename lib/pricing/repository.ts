@@ -1,4 +1,4 @@
-import { isAmbiguousGeminiMonthlyPrice } from "@/lib/collectors/app-store-comparability";
+import { isAmbiguousGeminiAppStorePrice } from "@/lib/collectors/app-store-comparability";
 import { providerCatalog } from "@/lib/data/catalog";
 import {
   getReadDatabase,
@@ -138,11 +138,10 @@ export async function loadProviderCatalog(
           /\bcredits?\b/i.test(
             `${observation.rawPlanName} ${observation.displayPrice}`,
           ) ||
-          isAmbiguousGeminiMonthlyPrice({
+          isAmbiguousGeminiAppStorePrice({
             providerSlug: provider.id,
             storefront: observation.storefront,
             rawPlanName: observation.rawPlanName,
-            billingPeriod: observation.billingPeriod,
             amountMinor: observation.amountMinor,
           }))
       ) {
